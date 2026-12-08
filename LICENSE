@@ -1,0 +1,92 @@
+# infinit OS License (v 0.0001)
+
+## 1. Ownership and Rights
+
+I, the author, hold **all rights** to infinit OS and all of its parts, including but not limited to:
+- The operating system kernel and boot code
+- The TPL programming language and interpreter
+- The tasm assembler and JIT compiler
+- All documentation, including this manual
+- All source code, assembly files, and build scripts
+
+## 2. Grant of Use
+
+You are granted permission to use infinit OS under the following conditions:
+
+### 2.1 Personal Use
+You may use infinit OS on your own computer for personal purposes without restriction.
+
+### 2.2 Commercial End-User Use
+You may use infinit OS for commercial purposes **as an end user**, meaning you can deploy it on machines used in a business environment, run applications on it, and use it like you would use any other operating system (similar to how someone uses Windows for business). **This does not allow you to modify, rebrand, distribute, or sell the OS itself or any derivative work.**
+
+### 2.3 Server Use
+You may run infinit OS on servers for commercial purposes. This is permitted as long as you do not distribute, sell, or sub-license the OS or any modified version.
+
+## 3. Prohibited Uses
+
+The following uses are **strictly prohibited** without my explicit written authorization:
+
+### 3.1 Distribution
+- You may **not** distribute infinit OS, any part of it, or any derivative work for commercial purposes.
+- You may **not** distribute infinit OS for educational purposes without my authorization.
+- The **only** authorized source for distribution is me (the author) or other sources I explicitly authorize in writing.
+
+### 3.2 Modification for Profit
+- You may **not** modify infinit OS and then sell it, license it for money, or use it to generate profit in any way that involves distribution.
+- You may **not** create derivative works and distribute them for commercial gain.
+
+### 3.3 Rebranding
+- You may **not** rebrand infinit OS, remove my copyright notices, or pass off the OS (or any modified version) as your own work.
+- No rebranding is allowed without my explicit written authorization.
+
+### 3.4 Educational Use
+- Educational use is permitted **only for non-profit, non-commercial instruction**.
+- A teacher may download infinit OS and have students use it for learning purposes.
+- Teachers and educational institutions may **not** sell copies, charge for access to the OS itself, or pass it off as their own creation.
+- Educational institutions may **not** distribute the OS without my authorization.
+
+### 3.5 Personal Sharing
+- You may share infinit OS with others for **personal, non-commercial use only**.
+- Shared copies must include this full license text.
+- Shared copies must not be used for profit.
+- You may not authorize others to distribute or sell the OS on your behalf.
+
+## 4. Forking
+
+- Forking the infinit OS source code is **allowed** for personal, non-commercial use.
+- Forks may **not** be rebranded, sold, or distributed for profit without my explicit written authorization.
+- Any forked version must:
+  - Include a copy of this license
+  - Clearly attribute the original author (me)
+  - Not imply endorsement by the original author
+  - Not be distributed for commercial or educational purposes without authorization
+
+## 5. Warranty Limitation
+
+infinit OS is provided **"as-is"** without any warranty of any kind, either expressed or implied, including but not limited to:
+- Merchantability
+- Fitness for a particular purpose
+- Non-infringement
+- Accuracy or completeness
+
+The entire risk as to the quality and performance of infinit OS is with you. In no event shall the author be liable for any damages arising from the use or inability to use this software.
+
+## 6. User Control
+
+This license is designed to give users **full control** over their machines running infinit OS. You are free to:
+- Inspect the source code
+- Modify the OS for personal, non-commercial use
+- Run the software on your own hardware without restriction
+- Share the OS for personal, non-commercial purposes
+
+## 7. Enforcement
+
+Any violation of this license terminates your rights under it immediately. The author reserves the right to pursue all legal remedies for violations, including but not limited to injunctions, damages, and attorney's fees.
+
+## 8. Contact
+
+For permission to use infinit OS in ways not covered by this license, or for authorization to distribute, rebrand, or use for commercial/educational distribution, contact the author directly.
+
+---
+
+*All rights reserved. infinit OS and all its components are the exclusive property of the author.*
