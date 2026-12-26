@@ -41,7 +41,7 @@ Burn the `.iso` for DVD. Do not `dd` the ISO onto USB. The USB image is `dist/bu
 
 `./infinit-build` calls `tools/host/suite_core.py`. That file is not in this tree, so the suite does not run. `./make` is the build.
 
-Checked on the 2026-12-25 20:27:54 image: hard-disk boot and `./infinit iso-boot` reach `ready`, accept `root` / `root`, and `ruby` prints `os  infinit OS 0.0003`. A physical DVD has not been burned from this machine.
+Checked on the 2026-12-26 image: hard-disk boot reaches `ready`, login is `root` / `root`, and the HomeDesk shell window opens with `infinit OS 0.0003`. Arrows and Enter drive the right-click menu, the launcher, and search. cabbagé opens the folder. A physical DVD has not been burned from this machine.
 
 ## After login
 
@@ -64,7 +64,7 @@ clank example.com
 | Keys | Effect |
 |------|--------|
 | `ted` | Full-screen editor, 256 KiB. Ctrl+S saves. Ctrl+Q quits. A missing file starts empty. |
-| `homedesk` | Desktop on the framebuffer. Esc returns to the shell. Wallpaper is `/backgrounds/infinit.png`. |
+| `homedesk` | Desktop. The shell window opens with `infinit OS 0.0003` and runs the kernel TPL and tasm runner. It is a separate process until Shell preferences is set to Same process. Wallpaper `/backgrounds/infinit.png` stretches when the resolution changes. The launcher row cabbagé opens the current folder. Esc returns to the text shell. |
 | `run name` | Runs `name`, `name.tpl`, `name.tasm`, then `scripts/…` |
 | `./file.tpl` | Runs that file |
 | `file.tpl` | Rejected. The shell prints `use ./ or run`. |
@@ -106,6 +106,8 @@ Full language: [`docs/guides/TPL-TASM.md`](docs/guides/TPL-TASM.md).
 `extras/ai` and `extras/gcs` are not in this tree.
 
 ## Manuals
+
+The manuals in `docs/` are the manuals on the disc (`/docs`) and on the [wiki](https://github.com/tatorinfinit/Infinit-OS/wiki).
 
 | Document | What it covers |
 |----------|----------------|
