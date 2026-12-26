@@ -60,3 +60,11 @@ The download above is the OS. This tree is the source that builds a kernel.
 `./infinit` boots the image `./make` just wrote. `./infinit iso-boot` boots the ISO. `./infinit-build` is not in this tree.
 
 The license is [`LICENSE`](LICENSE).
+
+## Install from the system you are using
+
+The installer runs while Windows or Linux is booted. It asks where the files come from and where they go. The system you are using is not erased. A USB stick is the usual disk. Nothing is written until you type `YES`.
+
+The programs are on the release [host-installer](https://github.com/tatorinfinit/Infinit-OS/releases/tag/host-installer): `infinit-os-install.exe` and `infinit-os-install.AppImage`. The source is [`tools/host/infinit-install`](tools/host/infinit-install).
+
+infinitmart installs into a folder you name. You choose GitHub, an address, or a folder already on the computer. No disk is changed for that.
