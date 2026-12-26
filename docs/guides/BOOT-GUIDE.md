@@ -18,6 +18,8 @@ How to boot Infinit OS in **QEMU** and on **bare metal** (DVD / USB), what you s
 
 `dist/CURRENT` and `dist/images/current` name this folder. There is no `infinit-os-0.0003.*` symlink in the repo root. A copy of the same three images is also in `/home/oem/Desktop/infinit0sdisfr`.
 
+People who download the boot disk and the data disk, and start those two files, follow [`BOOT-IMAGES.md`](BOOT-IMAGES.md).
+
 Build:
 
 The finished build is already in that folder. Read `dist/CURRENT` for the stamp. Ship the `.iso`. Use the `.img` only for USB.

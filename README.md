@@ -39,6 +39,8 @@ From this tree:
 
 Burn the `.iso` for DVD. Do not `dd` the ISO onto USB. The USB image is `dist/builds/0.0003/infinit-os-0.0003.img`. The data disk is `infinit-os-0.0003-data.img`. `dist/CURRENT` names the newest build.
 
+The same two disks are on the release, for a boot that does not use the ISO. The boot disk is [`infinit-os-0.0003.img`](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003.img). The file disk is [`infinit-os-0.0003-data.img`](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003-data.img). How to start them is [`docs/guides/BOOT-IMAGES.md`](docs/guides/BOOT-IMAGES.md).
+
 `./infinit-build` calls `tools/host/suite_core.py`. That file is not in this tree, so the suite does not run. `./make` is the build.
 
 Checked on the 2026-12-26 image: hard-disk boot reaches `ready`, login is `root` / `root`, and the HomeDesk shell window opens with `infinit OS 0.0003`. Arrows and Enter drive the right-click menu, the launcher, and search. cabbagé opens the folder. A physical DVD has not been burned from this machine.
