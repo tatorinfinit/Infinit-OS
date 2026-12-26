@@ -11,6 +11,8 @@ SHA256 of the boot disk: `61f0f9710d675510576b8a73264a5aa6916ae630c04c16bb2b7530
 
 SHA256 of the data disk: `3b49302ed9099382371e04c539a732b1ef738dcd68f94fb8077c5d464ac9ee4a`
 
+The ISO, the zip, and these two disks are listed together in [SHA256SUMS](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/SHA256SUMS). How to check them is [CHECKSUMS.md](CHECKSUMS.md). The zip hash is the zip, not the ISO inside it.
+
 Login is `root` / `root`. The prompt is `>`.
 
 Keep the names beside each other. The launcher looks for `infinit-os-0.0003-data.img` next to `infinit-os-0.0003.img`.

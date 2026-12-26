@@ -53,7 +53,7 @@ QEMU launch (`infinit`) attaches `-device rtl8139` and guestfwd for the page pro
 
 ## 3. What “starting a server” means here
 
-The guest never listens on TCP. Peer services are **UDP responders** polled from the idle path when enabled.
+The guest never listens on TCP. Mail, repo, and cable are polled once after each shell command (`shell_side_poll`). Repo and site packets are also read inside `marts list`, `marts add` (name lookup), `repo search`, and `repo get`. The prompt's idle wait does not poll them. `repo_poll` returns at once unless `repo on`, `repo host`, or a site host is set.
 
 | Mode | Start | Port | Serves |
 |------|-------|------|--------|
@@ -117,17 +117,19 @@ repo publish path/to/file
 repo host on
 ```
 
-Publish copies into `public/<basename>`, updates the manifest, enables host, announces unless stealth.
+Publish copies into `public/<basename>`, appends a `name size` line to the manifest, enables host, and announces unless stealth. It does not replace an older line. `repo unpublish` deletes the file and leaves the manifest line.
 
 ### Minimal join / fetch
 
 ```
 link on
-repo join 10.0.2.2
+repo join ADDRESS
 repo search query
 repo get FILE [IP] [to DIR]
 repo list
 ```
+
+`ADDRESS` is the line `link` prints on the other machine. On the default QEMU user network this guest is `10.0.2.15` (DHCP, or the slirp fallback when DHCP fails). A second `./infinit` window is not on that Ethernet. `10.0.2.2` is the QEMU gateway. `repo join` prints `joined` when the packet is sent. It does not wait for a reply. The host only handles it while that machine is inside `marts list`, `repo search`, or `repo get`, or in the single poll after another command.
 
 | Subcommand | Effect |
 |------------|--------|
@@ -142,7 +144,7 @@ repo list
 | `get` / `download` / `dl` FILE … | Fetch (≤~1100 B whole; else chunked, `REPO_CHUNK` 1024) |
 | `to` / `dir` / `download` [path] | Default get directory |
 | `list` / `ls` | Local `public/` |
-| `on` / `off` | Poll enable / disable |
+| `on` / `off` | `repo on` loads `repo/config` and enables polling. `repo off` clears host in memory and does not save. `repo host off` saves host as off. |
 
 ### Pools
 

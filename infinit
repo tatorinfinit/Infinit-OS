@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# Start infinit OS from any directory.
+#   infinit              a window
+#   infinit full         full screen
+#   infinit window       a window
+# Ctrl+Alt+F also toggles full screen. Ctrl+Alt releases the mouse.
+# INF_SERIAL=1 leaves the display off. INFINIT_OS can point at the tree.
+set -euo pipefail
+
+src=${BASH_SOURCE[0]}
+while [[ -L $src ]]; do
+  dir=$(cd "$(dirname "$src")" && pwd)
+  link=$(readlink "$src")
+  if [[ $link == /* ]]; then src=$link; else src=$dir/$link; fi
+done
+here=$(cd "$(dirname "$src")" && pwd)
+
+root=
+for c in "$here" "${INFINIT_OS:-}" "$HOME/mywrk/infinit-os" /home/tator/mywrk/infinit-os; do
+  [[ -n $c && -f $c/make && -d $c/boot ]] || continue
+  root=$(cd "$c" && pwd)
+  break
+done
+if [[ -z $root ]]; then
+  echo "cannot find infinit OS (set INFINIT_OS)" >&2
+  exit 1
+fi
+
+full=0
+cdboot=0
+iso_el_torito=0
+remote=0
+img=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    full|fullscreen|--full|--fullscreen|-f|fs)
+      full=1
+      ;;
+    window|win|--window|-w)
+      full=0
+      ;;
+    cd|dvd|live|--cd)
+      cdboot=1
+      ;;
+    iso-boot|el-torito|bare-cd|bare-dvd|--iso-boot)
+      # True El Torito CD boot (order=d) — matches bare-metal DVD/USB ISO boot.
+      cdboot=1
+      iso_el_torito=1
+      ;;
+    remote|link|infinitlink|--remote)
+      remote=1
+      ;;
+    -h|--help)
+      echo "infinit              a window (newest .img + seeded data)"
+      echo "infinit full         full screen"
+      echo "infinit window       a window"
+      echo "infinit remote       open TCP :7420 for InfinitLink (infinit-remote)"
+      echo "infinit cd           attach newest ISO as CD (still boots HDD)"
+      echo "infinit iso-boot     boot the ISO via El Torito (bare-metal DVD/USB path)"
+      echo "infinit /path.iso    ISO-only: extract DATA.IMG; use iso-boot for El Torito"
+      echo "infinit /path.img    that boot image (+ sibling -data.img)"
+      echo "INF_REMOTE_PORT=N    TCP port for remote (default 7420)"
+      exit 0
+      ;;
+    *)
+      if [[ -n $img ]]; then
+        echo "unknown: $1" >&2
+        exit 1
+      fi
+      img=$1
+      ;;
+  esac
+  shift
+done
+if [[ -n ${INF_REMOTE_PORT:-} ]]; then
+  remote=1
+fi
+remote_port=${INF_REMOTE_PORT:-7420}
+ver=$(awk '{print $NF}' "$root/VERSION" 2>/dev/null || echo 0.0003)
+# Prefer current VERSION under dist/builds/, then latest, then older folders
+if [[ -z ${img:-} ]]; then
+  for c in \
+    "$root/dist/builds/${ver}/infinit-os-${ver}.img" \
+    "$root/dist/latest/infinit-os-${ver}.img" \
+    "$root/dist/images/infinit-os-${ver}.img" \
+    "$root/infinit-os-${ver}.img" \
+    "$root/dist/builds/0.0003/infinit-os-0.0003.img" \
+    "$root/dist/builds/0.0002/infinit-os-0.0002.img" \
+    "$root/dist/builds/0.0001/infinit-os-0.0001.img"
+  do
+    [[ -f $c || -L $c ]] && img=$c && break
+  done
+  img=${img:-$root/dist/builds/${ver}/infinit-os-${ver}.img}
+fi
+
+case $img in
+  /dev/sda|/dev/sda?*|/dev/sr0|/dev/sr0?*)
+    echo "refusing the Linux disk $img" >&2
+    exit 1
+    ;;
+esac
+
+# ISO-only: user passed a .iso — attach it and boot sibling/scratch .img
+iso_only=0
+if [[ $img == *.iso ]]; then
+  iso_only=1
+  cdboot=1
+  iso=$(readlink -f "$img" 2>/dev/null || echo "$img")
+  sibling=${iso%.iso}.img
+  if [[ -f $sibling ]]; then
+    img=$sibling
+  else
+    img=$root/dist/builds/${ver}/infinit-os-${ver}-scratch.img
+    mkdir -p "$(dirname "$img")"
+    if [[ ! -f $img ]]; then
+      dd if=/dev/zero of="$img" bs=1048576 count=16 status=none 2>/dev/null || \
+        dd if=/dev/zero of="$img" bs=1048576 count=16
+    fi
+  fi
+fi
+
+if [[ ! -f $img ]]; then
+  if [[ -x $root/make ]]; then
+    (cd "$root" && ./make "$img")
+  else
+    echo "no image $img" >&2
+    exit 1
+  fi
+fi
+# Resolve symlink so qemu opens the real file
+img=$(readlink -f "$img" 2>/dev/null || echo "$img")
+
+for pidpath in /proc/[0-9]*; do
+  [[ -r $pidpath/cmdline ]] || continue
+  cmd=$(tr '\0' ' ' < "$pidpath/cmdline" 2>/dev/null || true)
+  case $cmd in
+    *qemu-system-x86_64*"$img"*)
+      echo "infinit OS is already running (pid ${pidpath##*/})" >&2
+      exit 1
+      ;;
+  esac
+done
+
+qemu=${QEMU:-}
+if [[ -z $qemu ]] && command -v qemu-system-x86_64 >/dev/null 2>&1; then
+  qemu=$(command -v qemu-system-x86_64)
+fi
+if [[ -z $qemu ]]; then
+  for c in \
+    "$HOME/.local/qemu/usr/bin/qemu-system-x86_64" \
+    "$HOME/.local/bin/qemu-system-x86_64" \
+    /usr/bin/qemu-system-x86_64 \
+    /usr/local/bin/qemu-system-x86_64
+  do
+    [[ -x $c ]] && qemu=$c && break
+  done
+fi
+if [[ -z $qemu ]]; then
+  echo "qemu-system-x86_64 not found" >&2
+  exit 1
+fi
+
+add_lib() {
+  local d=$1
+  [[ -d $d ]] || return 0
+  case :${LD_LIBRARY_PATH:-}: in
+    *:"$d":*) ;;
+    *) LD_LIBRARY_PATH=$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} ;;
+  esac
+}
+qbin=$(cd "$(dirname "$qemu")" && pwd)
+base=$(cd "$qbin/.." && pwd)
+base2=$(cd "$qbin/../.." && pwd)
+add_lib "$base/lib/x86_64-linux-gnu"
+add_lib "$base/usr/lib/x86_64-linux-gnu"
+add_lib "$base2/lib/x86_64-linux-gnu"
+add_lib "$base2/usr/lib/x86_64-linux-gnu"
+add_lib "$HOME/.local/qemu/usr/lib/x86_64-linux-gnu"
+add_lib "$HOME/.local/qemu/lib/x86_64-linux-gnu"
+export LD_LIBRARY_PATH
+
+bios=()
+for d in \
+  "$base/share/qemu" \
+  "$base/usr/share/qemu" \
+  "$base2/usr/share/qemu" \
+  "$base2/share/qemu" \
+  "$HOME/.local/qemu/usr/share/qemu" \
+  /usr/share/qemu
+do
+  if [[ -d $d ]]; then
+    bios=(-L "$d")
+    break
+  fi
+done
+
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  kvm=(-enable-kvm -cpu host)
+else
+  kvm=(-cpu qemu64,+lm,+pae,+nx,+sse2)
+fi
+
+if [[ -z ${DISPLAY:-} && -S /tmp/.X11-unix/X0 ]]; then
+  export DISPLAY=:0.0
+fi
+if [[ -z ${XAUTHORITY:-} && -f $HOME/.Xauthority ]]; then
+  export XAUTHORITY=$HOME/.Xauthority
+fi
+
+# Persistent IFS2 disk: sibling -data.img, else extract DATA.IMG from ISO, else blank.
+data=${img%.img}-data.img
+if [[ $iso_only -eq 1 ]]; then
+  data=${iso%.iso}-data.img
+fi
+if [[ ! -f $data || ! -s $data ]]; then
+  if [[ -z ${iso:-} ]]; then
+    iso=${img%.img}.iso
+  fi
+  if [[ -f ${iso:-} ]]; then
+    extracted=$(python3 "$root/tools/host/iso_bundle.py" ensure-data "$iso" "$data" 2>/dev/null || true)
+    if [[ -n $extracted && -f $extracted ]]; then
+      data=$extracted
+      echo "seeded data from ISO → $data" >&2
+    fi
+  fi
+fi
+if [[ ! -f $data || ! -s $data ]]; then
+  echo "warning: creating blank data disk $data (rebuild with: infinit-build iso)" >&2
+  dd if=/dev/zero of="$data" bs=1048576 count=64 status=none 2>/dev/null || \
+    dd if=/dev/zero of="$data" bs=1048576 count=64
+fi
+
+if [[ -z ${iso:-} ]]; then
+  iso=${img%.img}.iso
+fi
+if [[ $cdboot -eq 1 && ! -f $iso ]]; then
+  echo "no cd image $iso" >&2
+  exit 1
+fi
+disp=(-display none)
+serial=(-serial mon:stdio)
+if [[ $remote -eq 1 ]]; then
+  # TCP serial so Linux/Windows InfinitLink can Connect with one pick.
+  # Guest console is the same shell (login → any command).
+  serial=(-serial "tcp:0.0.0.0:${remote_port},server,nowait")
+  echo "InfinitLink: TCP serial on 0.0.0.0:${remote_port}" >&2
+  echo "  Other PC / this PC:  infinit-remote" >&2
+  echo "  Pick: 1) Local QEMU   or   2) host:${remote_port}" >&2
+  echo "  Login: root / root     Show screen: display" >&2
+fi
+if [[ -z ${INF_SERIAL:-} && -n ${DISPLAY:-} ]]; then
+  disp=(-display sdl)
+  if [[ $full -eq 1 ]]; then
+    disp+=(-full-screen)
+  fi
+fi
+
+# Audio stays off the SDL display. Serial tests still see the AC97 device.
+if [[ -n ${INF_SERIAL:-} ]]; then
+  export QEMU_AUDIO_DRV=none
+elif [[ -S /run/user/$(id -u)/pulse/native ]]; then
+  export QEMU_AUDIO_DRV=pa
+elif [[ -d /proc/asound ]]; then
+  export QEMU_AUDIO_DRV=alsa
+else
+  export QEMU_AUDIO_DRV=none
+fi
+export PYTHONUNBUFFERED=1
+page=$root/tools/host/page
+[[ -x $page ]] || page=$root/page
+
+# Default: boot HDD image (order=c). iso-boot / el-torito: boot the ISO
+# (order=d) the same way a bare-metal DVD or hybrid USB does.
+if [[ -z ${iso:-} ]]; then
+  iso=${img%.img}.iso
+fi
+if [[ $cdboot -eq 1 || $iso_el_torito -eq 1 ]]; then
+  if [[ ! -f $iso ]]; then
+    echo "no iso $iso (build with ./make)" >&2
+    exit 1
+  fi
+  cdrom=(-drive "if=none,id=cdrom,file=$iso,media=cdrom,format=raw")
+else
+  cdrom=(-drive if=none,id=cdrom,media=cdrom)
+fi
+if [[ $iso_el_torito -eq 1 ]]; then
+  order=d
+  echo "El Torito boot from ISO (bare-metal DVD/USB path): $iso" >&2
+else
+  order=c
+  if [[ $cdboot -eq 1 ]]; then
+    echo "note: booting HDD image; ISO attached as CD (use: infinit iso-boot)" >&2
+  fi
+fi
+# RAM: 8K shadow (~127 MiB) + wallpaper twin needs headroom. Override with INF_MEM=N (MiB).
+mem_mib=${INF_MEM:-2048}
+exec "$qemu" "${kvm[@]}" "${bios[@]}" -smp 2 -m "$mem_mib" \
+  -machine pc \
+  -vga std \
+  -device ahci,id=ahci \
+  -drive if=none,id=boot,file="$img",format=raw \
+  -device ide-hd,drive=boot,bus=ahci.0 \
+  -drive if=none,id=data,file="$data",format=raw \
+  -device ide-hd,drive=data,bus=ahci.1 \
+  "${cdrom[@]}" \
+  -device ide-cd,drive=cdrom,bus=ahci.2 \
+  -boot "order=$order" \
+  -device piix3-usb-uhci,id=uhci \
+  -device usb-mouse,bus=uhci.0 \
+  -netdev user,id=net0,guestfwd=tcp:10.0.2.100:80-cmd:"$page" \
+  -device rtl8139,netdev=net0,romfile= \
+  -soundhw ac97 \
+  "${serial[@]}" \
+  "${disp[@]}" \
+  -no-reboot \
+  -name "infinit OS ${ver:-0.0003}"

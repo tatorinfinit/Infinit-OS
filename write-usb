@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Write Infinit OS to a USB stick for bare-metal boot.
+# Uses the raw boot .img (reliable INT13 LBA). Optional: also copy -data.img
+# instructions. Refuses /dev/sda.
+set -e
+export LC_ALL=C
+here=$(cd "$(dirname "$0")/../.." && pwd)
+ver=$(awk '{print $NF}' "$here/VERSION" 2>/dev/null || echo 0.0003)
+img=${INFINIT_USB_IMG:-$here/dist/builds/${ver}/infinit-os-${ver}.img}
+iso=${INFINIT_USB_ISO:-$here/dist/builds/${ver}/infinit-os-${ver}.iso}
+data=${img%.img}-data.img
+
+usage() {
+  echo "usage: write_usb /dev/sdX"
+  echo "  Writes $img to the whole stick (erases it)."
+  echo "  DVD users: burn $iso instead."
+  echo "  Override image: INFINIT_USB_IMG=/path/to.img write_usb /dev/sdX"
+  exit "${1:-0}"
+}
+
+[[ $# -eq 1 ]] || usage 1
+[[ $1 == -h || $1 == --help ]] && usage 0
+dev=$1
+case $dev in
+  /dev/sda|/dev/sda?*|/dev/nvme0n1|/dev/nvme0n1?*|/dev/sr0*)
+    echo "refusing system disk $dev" >&2
+    exit 1
+    ;;
+esac
+[[ -b $dev ]] || { echo "not a block device: $dev" >&2; exit 1; }
+[[ -f $img ]] || { echo "missing boot image $img (run ./make)" >&2; exit 1; }
+
+echo "About to ERASE $dev and write:"
+echo "  boot: $img ($(wc -c <"$img") bytes)"
+[[ -f $data ]] && echo "  tip: after first boot, attach or install; data image is $data"
+echo "  dvd:  burn $iso for optical media"
+read -r -p "Type YES to continue: " ans
+[[ $ans == YES ]] || { echo "aborted"; exit 1; }
+
+sudo dd if="$img" of="$dev" bs=4M status=progress oflag=sync
+echo "done. Remove the stick safely, then boot it (BIOS/CSM, AHCI, USB legacy)."

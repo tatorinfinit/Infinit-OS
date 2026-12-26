@@ -1,0 +1,3 @@
+#!/bin/sh
+# Guest HTTP forward target. Present so QEMU can start when the ISO boots.
+exec cat >/dev/null
