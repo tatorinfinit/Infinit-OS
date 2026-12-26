@@ -1,77 +1,93 @@
-# Search this mart
+# infinitmart
 
-Copy `public/` onto a machine, or run `mart.tpl` and follow the lines it prints.
+Search the name infinitmart. Take a file when you mean to.
 
-The branch is the catalog the shell reads. `public/manifest` is the size list. Each line is a file name, a space, and the size in bytes. The files sit in that same `public/` folder. The shell loads at most 400 bytes of the manifest and at most 32 lines.
+The pool name is infinitmart. The main port is 7422. On the 0.0003 disc every machine uses 7422, so `marts list` can show the name while the host is inside `marts list` at the same time. A heard line is the pool, the repo name, and the address.
 
-| File | What you get |
-| --- | --- |
-| `update.tpl` | Replaces one live file. It copies the old bytes to a free hold first, tells you each step, and leaves the hold in place. |
-| `mart.tpl` | Asks before a fetch. `list`, `files`, `search`, `get`, and `host`. |
-| `mart-help.txt` | The same steps as a text file you can open. |
+HTTP uses port 80 when the address names no port. A machine of your own can use any port. Write it in the address:
 
-## Search
+```
+download http://ADDRESS:PORT/FILE
+```
 
-On GitHub, the file names on this branch are the catalog.
+## Take a file from this branch
 
-On a machine that can hear the host:
+In the shell, set the request, then type `run mart`.
+
+```
+set act = gh
+set name = public/update.tpl
+set ok = yes
+run mart
+```
+
+That fetches `http://10.0.2.100/gh/public/update.tpl` into `users/YOU/download`. The address is 38 characters. This disc keeps one address piece at 63 characters, so the short form fits. A raw GitHub address is longer and is split on this disc.
+
+`ok` must be `yes`. The fetch replaces a file of the same name. `stat` the saved path. Place it with `update.tpl` onto a free hold.
+
+`name` is any path on this branch, such as `README.md` or `public/mart.tpl`. The helper prefix is 21 characters, so the path can use the rest of the 63.
+
+The helper is port 80 in the QEMU window. It answers when the machine that started `./infinit` is running a page helper that fetches. A window already open keeps the helper it started with. Open the next window after that helper is in place. `download fail` means nothing was saved.
+
+## Any other address
+
+```
+set act = url
+set url = http://10.0.2.100/mine/README.txt
+set ok = yes
+run mart
+```
+
+`url` is one address with no spaces, at most 63 characters on this disc. A domain goes through the window helper. A literal IP talks HTTP directly, so another person's machine can host the file:
+
+```
+download http://192.168.1.20:8080/note.txt
+```
+
+Port 80 is the usual port. The port in the address is the one the shell uses.
+
+## Search infinitmart
+
+On the host, type these yourself. Hosting stays off until you type `repo host on`.
 
 ```
 link on
-marts list
-repo search update
+repo on
+repo name infinitmart
+repo pool name infinitmart
+repo pool public
 ```
 
-`marts list` prints `marts public`, then `pool repo-name address` for each pool it heard. The host runs `marts list` or `repo search` at the same time. A prompt that is only waiting does not listen.
+Copy `public/manifest` into `users/YOU/repo/public/` and put the files beside it. `repo host on` reads that manifest. `repo publish` appends a second line for a name already listed, so skip it for these files. Stay inside `marts list`.
 
-A hit looks like `repo NAME FILE SIZEb whole`. A file of 1100 bytes or less is whole. A larger one is sent in 1024-byte pieces.
-
-`set act = files` then `run mart` prints the three names with no network.
-
-## Install
+On the other machine, in that same moment:
 
 ```
+link on
+set act = list
+run mart
+set act = join
+run mart
+set act = search
+set q = update
+run mart
 set act = get
 set name = update.tpl
 set ok = yes
 run mart
 ```
 
-`repo get` saves `users/<you>/repo/download/update.tpl` and replaces that download name if it is already there. `mart.tpl` does not fetch until `ok` is `yes`. It does not publish, delete, or edit the kernel.
+`marts add infinitmart` is the join. `repo search` looks for a file word. `repo get` saves into the download folder. A quiet list means the host was not inside `marts list`. `10.0.2.15` is this QEMU guest. `10.0.2.2` is the gateway. The prompt does not listen by itself.
 
-When the line says `saved`, `stat` that path. To move it onto a name you already use:
+## The files
 
-```
-set upd = apply
-set src = update.tpl
-set dst = livefile.tpl
-set hold = livefile.bak
-set kind = tpl
-run update
-```
+| File | What it is |
+| --- | --- |
+| `public/manifest` | `name size` lines. The program reads this. |
+| `public/mart.tpl` | The prompts. `run mart` |
+| `public/mart-help.txt` | The same steps as text. |
+| `public/update.tpl` | Safe replace onto a free hold. |
 
-`src`, `dst`, and `hold` are three different leaf names in the current directory. If `hold` already exists, nothing is copied and nothing is deleted. If the new copy fails, the old bytes are put back and the hold stays.
+`set act = files` prints the names with no network. `set act = port` prints the port rules. `set act = host` prints the host lines and does not turn hosting on.
 
-`set act = help` then `run mart` prints every prompt.
-
-## Host
-
-Copy `manifest`, `update.tpl`, `mart.tpl`, and `mart-help.txt` into `users/<you>/repo/public/`.
-
-```
-link on
-repo on
-repo name YOURNAME
-repo pool name YOURPOOL
-repo pool public
-repo host on
-marts list
-```
-
-`repo host on` reads the manifest that is already in `public/`. `repo publish` appends another `name size` line when the name is already listed, so leave these four files as they are. `repo list` shows the folder, including `manifest`.
-
-The other machine uses the address `link` printed on the host. `repo join ADDRESS` prints `joined` when the packet is sent. A host that set `repo invite CODE` ignores a search or get that omits the code. Send it with `repo join ADDRESS CODE`.
-
-`10.0.2.15` is the address one QEMU window gives that guest. A second window is another guest with the same address. `10.0.2.2` is the QEMU gateway.
-
-The long mart notes are on the wiki: https://github.com/tatorinfinit/Infinit-OS/wiki/Marts
+More on pools and ports: https://github.com/tatorinfinit/Infinit-OS/wiki/Marts

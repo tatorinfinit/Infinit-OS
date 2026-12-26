@@ -1,41 +1,65 @@
-Mart catalog
+infinitmart
 
-This folder is the program format. public/manifest is one line per file: name, a space, the size in bytes. The shell reads at most 400 bytes of that file and at most 32 lines. Each name is a leaf in this same folder.
+Search the name infinitmart. Take a file only after you allow it.
 
-Files
-update.tpl    safe replace. It keeps a hold copy and tells you each step.
-mart.tpl      prompts. Set act, then run mart.
-mart-help.txt this note.
+The main port is 7422. On this disc every machine uses 7422, so the name is enough.
+HTTP uses port 80 when the address names no port. Any other HTTP port goes in the address:
+download http://ADDRESS:PORT/FILE
 
-Search on a machine
-link on
-marts list
-repo search update
+Set act, then type: run mart
 
-marts list prints "marts public", then "pool repo-name address", or "none yet" when no public pool answered. The host has to be inside marts list or repo search at the same time. Sitting at the prompt does not listen.
+act = help
+act = list
+act = join
+act = files
+act = search     q = one word, such as update
+act = get        name = one leaf, such as update.tpl    ok = yes
+act = gh         name = one path, such as public/update.tpl    ok = yes
+act = url        url = one address with no spaces    ok = yes
+act = port
+act = host
 
-A search hit looks like: repo NAME FILE SIZEb whole
+list runs marts list. The host must be inside marts list in that same moment.
+A heard line is the pool, the repo name, the address. Look for infinitmart.
+A quiet line means no public pool was heard.
 
-Install
-set act = get
-set name = update.tpl
-set ok = yes
-run mart
+join runs marts add infinitmart.
 
-repo get replaces users/<you>/repo/download/update.tpl. mart.tpl will not fetch until ok is yes. After it prints saved, stat that path. To put the file somewhere you already use, run update.tpl with src set to the download, dst set to the live name, and hold set to a free name. An existing hold stops the replace. The hold is kept.
+files prints the catalog. It uses no network.
+update.tpl is the safe file replace.
+mart.tpl is the prompts.
+mart-help.txt is this text.
+public/manifest lists each name with its size.
 
-Host this catalog
-Copy manifest, update.tpl, mart.tpl, and mart-help.txt into users/<you>/repo/public/.
+search runs repo search. The host must be listening in that same moment.
+A hit line starts with repo. It shows the name, the file, the size, the mode.
+
+get runs repo get. ok must be yes. It replaces that leaf in your download folder.
+gh runs download http://10.0.2.100/gh/PATH to home. ok must be yes.
+That address is port 80 on the helper for this window. public/update.tpl fits in 63 characters.
+A raw GitHub address is longer than 63 characters. This disc splits it. Use gh or infinitmart.
+url runs download on the address you set. ok must be yes. Keep the address within 63 characters.
+Put a different HTTP port in the address when the machine uses one.
+
+saved means the download folder holds the bytes. stat that path.
+Place the file with update.tpl onto a free hold. The download copy stays.
+
+host prints the lines. It leaves hosting off. Type them yourself:
 link on
 repo on
-repo name YOURNAME
-repo pool name YOURPOOL
+repo name infinitmart
+repo pool name infinitmart
 repo pool public
+Put public/manifest in users/YOU/repo/public with the files beside it.
 repo host on
 marts list
+repo publish appends a second line for a name already listed. Skip it for these files.
 
-repo publish appends a new manifest line even when the name is already there. Copying these files in place keeps one line each. repo host on is what serves them. repo list shows the folder, including manifest.
+Another machine uses the address link printed, then marts add infinitmart.
+A machine of your own can serve plain HTTP. The shell types download http://THATIP:PORT/FILE
+In this window, port 80 can serve a folder on the host machine:
+download http://10.0.2.100/mine/FILENAME
 
-Join a machine you can reach. The address is the one link printed on that machine. repo join ADDRESS prints joined when the packet is sent. If the host set an invite, use repo join ADDRESS CODE. A search without the code is ignored.
-
-10.0.2.15 is the address the default QEMU window gives this guest. Another window with that same address is not the other machine. 10.0.2.2 is the QEMU gateway.
+10.0.2.15 is this QEMU guest. 10.0.2.2 is the gateway. Neither one is the other machine.
+The prompt does not listen. The host stays inside marts list while you search or get.
+This script does not publish, delete, or edit the kernel.
