@@ -19,11 +19,10 @@ The release you boot and hand out is already built:
 | USB image | `dist/builds/0.0003/infinit-os-0.0003.img` |
 | Data disk | `dist/builds/0.0003/infinit-os-0.0003-data.img` |
 | Pointer | `dist/CURRENT` |
-| Hand-out copy | `/home/oem/Desktop/infinit0sdisfr` |
 
-On this machine the tree is `/home/oem/Desktop/infinit-os`. Login is `root` / `root`. HomeDesk opens on `/backgrounds/infinit.png`. Kernel size in that image is 991 sectors (the cap is 1024). The hand-out folder holds the same ISO, boot image, and data disk.
+Login is `root` / `root`. HomeDesk opens on `/backgrounds/infinit.png`. The boot image holds a 991-sector kernel (the cap is 1024). The same three files are the GitHub release 0.0003.
 
-Checked on that build: hard-disk boot and `infinit iso-boot` both reach `ready`, accept `root` / `root`, and `ruby` prints `os  infinit OS 0.0003`. A real DVD or USB stick has not been burned from this machine.
+Checked on that build: hard-disk boot and `infinit iso-boot` both reach `ready`, accept `root` / `root`, and `ruby` prints `os  infinit OS 0.0003`.
 
 ## Topic guides (code-level)
 
@@ -74,7 +73,7 @@ Tree map for humans: `docs/LAYOUT.md`.
 
 ## Chapter 1. What it is
 
-Freestanding 64-bit OS image (not Linux). Includes: TPL shell, tasm assembler, IFS2 disk, AHCI, RTL8139 networking, InfinitMail, P2P repos/sites, cable UART link, sound, PNG/infhose/draw. Sources under `boot/`.
+One disc. You log in and the prompt is `>`. The shell speaks TPL. tasm is on that same prompt. The disc also holds IFS2, AHCI, the RTL8139, InfinitMail, repos and sites, cable, sound, PNG, infhose, and draw. Sources are under `boot/`.
 
 ## Chapter 2. Build and run (QEMU)
 
@@ -85,7 +84,7 @@ Freestanding 64-bit OS image (not Linux). Includes: TPL shell, tasm assembler, I
 
 **Newest kernel build:** open **`dist/CURRENT`** (or `dist/builds/NEWEST`). Right now that is **0.0003** → `dist/builds/0.0003/`.
 
-Images land in **`dist/builds/<version>/`**. Shortcuts: `dist/latest`, `latest-build`, `dist/images/current`, and root `infinit-os-0.0003.*`.
+Images land in **`dist/builds/<version>/`**. Pointers in a built tree: `dist/CURRENT`, `dist/latest`, `dist/images/current`, and `latest-build`.
 
 | Invocation | Effect |
 |------------|--------|
@@ -95,7 +94,6 @@ Images land in **`dist/builds/<version>/`**. Shortcuts: `dist/latest`, `latest-b
 | `./infinit cd` / `dvd` / `live` | Prefer CD boot order (HDD still attached) |
 | `./infinit /path/to.img` | Custom OS image |
 | `INF_SERIAL=1 ./infinit` | Headless serial (smoke: wait for `user:`) |
-| `./run-qemu` | Wrapper that execs `./infinit` |
 | `./infinit-gui` | GTK runner (ISO picker + data disk) |
 | `./infinit-build` / `gui` | Build suite; ISO titled infinitos0.0003 |
 
@@ -706,6 +704,7 @@ download via METHOD SOURCE to DIR as NAME
 
 Aliases: `dl`, `get`, `fetch`.  
 Custom: `def download_METHOD(src, dest) …` then `download via METHOD …`. Sets `$src`, `$dest`, `$dir`.  
+On this 0.0003 disc, one word of a command holds 63 characters. A longer address is split and a space is inserted, so keep the address short. `./infinit` hands HTTP for `10.0.2.100` port 80 to `tools/host/page`. `download http://10.0.2.100/gh/public/mart.tpl` fetches that file from the GitHub `marts` branch. `download http://10.0.2.100/mine/FILENAME` fetches a file you placed in `tools/host/mine`. A literal IPv4 address is fetched directly, and a port written in the address is the port used. The helper writes nothing when the body is over 47000 bytes, and the shell prints `download fail`.  
 Guest tour: `run scripts/whatsnew.tpl`. Full notes: [`WHAT-IS-NEW-0.0003.md`](WHAT-IS-NEW-0.0003.md).
 
 ---
@@ -751,7 +750,8 @@ mail inbox
 # Part IX — Repos, marts, sites
 
 UDP **7422** (repos/marts), **7424** (sites). Config under `users/<you>/repo/`.  
-**Full procedures:** [`guides/NETWORKING.md`](guides/NETWORKING.md) §§5–8. There is **no `repo sync`**.
+The public pool name is `infinitmart`. This disc uses 7422 on every machine. HTTP uses port 80, or the port written in the address.  
+**Full procedures:** [`guides/NETWORKING.md`](guides/NETWORKING.md) §§5–8 and [`guides/MARTS.md`](guides/MARTS.md). There is **no `repo sync`**.
 
 ## Chapter 16. Repos
 
@@ -797,20 +797,13 @@ TPL pages expand `$vars` when served. Clank opens them via `p2p://` / `pool://` 
 
 ---
 
-# Part IX½ — InfinitLink (remote from Linux/Windows)
+# Part IX½ — InfinitLink
 
-**Idea:** another computer sends any shell command to this OS and can **show the display**.
+`./infinit remote` starts QEMU and puts the guest serial console on TCP port 7420. Login there is `root` / `root`. `INF_REMOTE_PORT` changes the port.
 
 **Full guide:** [`guides/REMOTE.md`](guides/REMOTE.md)
 
-| End | Easy steps |
-|-----|------------|
-| Guest | `infinit remote` then login `root` / `root` |
-| Host | `infinit-remote` → **1) Pick connection** → **1) Local QEMU** → Connect |
-| Guest menu | `run demos/remote.tpl` |
-| Show screen | host menu **Show display**, or guest `display` / `screen dump` |
-
-TCP port default **7420** (`INF_REMOTE_PORT` to change). Serial/null-modem: guest `cable on`, host pick **Serial**.
+This tree does not include `infinit-remote` or `demos/remote.tpl`. `scripts/remote.tpl` on the disc calls that missing demo. The guest does not listen on TCP. Port 7420 belongs to QEMU on the machine that started `./infinit remote`.
 
 ---
 
@@ -906,7 +899,6 @@ Host-side glTF/OBJ helpers may exist outside the guest; they are not in-kernel.
 From the repo root:
 
 ```bash
-cd /home/oem/Desktop/infinit-os
 ./make                      # kernel + reseed the data disk + El Torito ISO
 INF_NO_RESEED=1 ./make      # rebuild kernel and ISO, keep the data disk
 ```

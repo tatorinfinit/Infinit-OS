@@ -1,3 +1,211 @@
-#!/bin/sh
-# Guest HTTP forward target. Present so QEMU can start when the ISO boots.
-exec cat >/dev/null
+#!/usr/bin/python3
+# QEMU guestfwd target for 10.0.2.100 port 80.
+# The guest speaks HTTP/1.0. A failed fetch writes nothing, so the shell
+# prints "download fail" instead of saving an error page.
+# Python 3.6. Paths over 47000 bytes are refused. The guest saves a short
+# body as success, so a cut-off file is worse than a failure.
+import os
+import select
+import sys
+
+MAX_BODY = 47000
+UA = "infinit-os-page"
+GH = "https://raw.githubusercontent.com/tatorinfinit/Infinit-OS/marts/"
+
+
+def _read_head():
+    fd = sys.stdin.fileno()
+    buf = b""
+    while b"\r\n\r\n" not in buf and len(buf) < 8192:
+        ready, _, _ = select.select([fd], [], [], 8.0)
+        if not ready:
+            return b""
+        chunk = os.read(fd, 1024)
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+def _qdecode(s):
+    out = []
+    s = s.replace("+", " ")
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "%" and i + 2 < n:
+            pair = s[i + 1:i + 3]
+            try:
+                out.append(chr(int(pair, 16)))
+                i += 3
+                continue
+            except ValueError:
+                pass
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
+def _clean_rel(raw):
+    raw = raw.split("?", 1)[0].split("#", 1)[0]
+    raw = _qdecode(raw)
+    if raw.startswith("/"):
+        raw = raw[1:]
+    if not raw or "\\" in raw or "\x00" in raw:
+        return None
+    parts = raw.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _http_only(url):
+    if not url or any(ord(c) < 32 or c.isspace() for c in url):
+        return False
+    low = url.lower()
+    return low.startswith("http://") or low.startswith("https://")
+
+
+def _only_web():
+    import urllib.request
+
+    class OnlyWeb(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not _http_only(newurl):
+                return None
+            return urllib.request.HTTPRedirectHandler.redirect_request(
+                self, req, fp, code, msg, headers, newurl)
+
+    return OnlyWeb
+
+
+def _fetch(url):
+    import urllib.request
+    if not _http_only(url):
+        return None
+    # The helper is the proxy. Do not ask it to call itself.
+    host = url.split("://", 1)[1].split("/", 1)[0].split("@")[-1]
+    if host.startswith("10.0.2.100"):
+        return None
+    opener = urllib.request.build_opener(_only_web())
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        resp = opener.open(req, timeout=20)
+    except Exception:
+        return None
+    try:
+        final = resp.geturl() or ""
+        if not _http_only(final):
+            return None
+        code = resp.getcode()
+        if code is not None and int(code) != 200:
+            return None
+        chunks = []
+        total = 0
+        while total <= MAX_BODY:
+            block = resp.read(8192)
+            if not block:
+                break
+            total += len(block)
+            if total > MAX_BODY:
+                return None
+            chunks.append(block)
+        return b"".join(chunks)
+    except Exception:
+        return None
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+
+
+def _mine_file(rel):
+    env = os.environ.get("INF_HOST_DIR", "").strip()
+    if env:
+        root = env
+    else:
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mine")
+    root = os.path.realpath(root)
+    if not os.path.isdir(root):
+        return None
+    full = os.path.realpath(os.path.join(root, rel))
+    if full != root and not full.startswith(root + os.sep):
+        return None
+    if not os.path.isfile(full):
+        return None
+    try:
+        size = os.path.getsize(full)
+    except OSError:
+        return None
+    if size > MAX_BODY:
+        return None
+    try:
+        f = open(full, "rb")
+    except OSError:
+        return None
+    try:
+        data = f.read(MAX_BODY + 1)
+    finally:
+        f.close()
+    if len(data) > MAX_BODY:
+        return None
+    return data
+
+
+def _route(target):
+    if target.startswith("/fetch?"):
+        q = target.split("?", 1)[1]
+        url = ""
+        for part in q.split("&"):
+            if part.startswith("u="):
+                url = _qdecode(part[2:])
+                break
+        if not url:
+            return None
+        return _fetch(url)
+    if target.startswith("/gh/"):
+        rel = _clean_rel(target[4:])
+        if not rel:
+            return None
+        return _fetch(GH + rel)
+    if target == "/mine" or target.startswith("/mine/") or target.startswith("/mine?"):
+        if target.startswith("/mine/"):
+            rel = _clean_rel(target[6:])
+        else:
+            rel = None
+        if not rel:
+            return None
+        return _mine_file(rel)
+    return None
+
+
+def _reply(body):
+    if body is None:
+        return
+    head = (
+        "HTTP/1.0 200 OK\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n"
+        "Content-Type: application/octet-stream\r\n"
+        "\r\n" % len(body)
+    )
+    out = sys.stdout.buffer
+    out.write(head.encode("ascii"))
+    out.write(body)
+    out.flush()
+
+
+def main():
+    raw = _read_head()
+    if not raw:
+        return
+    line = raw.split(b"\r\n", 1)[0].decode("latin1", "replace")
+    bits = line.split(" ")
+    if len(bits) < 2 or bits[0] != "GET":
+        return
+    _reply(_route(bits[1]))
+
+
+if __name__ == "__main__":
+    main()

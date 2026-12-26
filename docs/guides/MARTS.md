@@ -4,6 +4,22 @@ A mart is the list of public pools this machine has heard on the network. It is 
 
 One person can share a file with no pool. A pool is that same sharing, under a name.
 
+The public pool for this release is `infinitmart`. This disc uses UDP port 7422 for that meeting, on every machine. HTTP downloads use port 80, or the port written in the address: `download http://ADDRESS:PORT/FILE`.
+
+To offer files under that name, copy `public/manifest` and the files it names into `users/<you>/repo/public/`, then type:
+
+```
+link on
+repo on
+repo name YOURNAME
+repo pool name infinitmart
+repo pool public
+repo host on
+marts list
+```
+
+`marts add infinitmart` joins it from another machine. Run `marts list` on the host at the same time. Leave `repo publish` out when the manifest you copied is already the list. Publishing again appends another line for the same name.
+
 ## The pieces
 
 | Piece | Where it lives |

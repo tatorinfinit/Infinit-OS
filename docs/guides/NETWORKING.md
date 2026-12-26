@@ -79,7 +79,21 @@ download to users/alice/download
 download via METHOD SOURCE to DIR as NAME
 ```
 
-Aliases: `dl`, `get`, `fetch`. Default directory: `users/<you>/download`.
+Aliases: `dl`, `get`, `fetch`. The file lands in the directory you are in. `to home` or `to downloads` uses `users/<you>/download`.
+
+On the 0.0003 disc, one word holds 63 characters. A longer address is split and a space is inserted, so the fetch fails. Use a short address.
+
+`./infinit` sends guest HTTP for `10.0.2.100` port 80 to `tools/host/page`.
+
+| Address you type | What the helper returns |
+| --- | --- |
+| `http://10.0.2.100/gh/public/mart.tpl` | That path on the GitHub branch `marts` |
+| `http://10.0.2.100/fetch?u=http://HOST/FILE` | That http or https address |
+| `http://10.0.2.100/mine/FILENAME` | A file in `tools/host/mine`, or the folder named by `INF_HOST_DIR` |
+
+A literal IPv4 address is fetched directly, and the port in the address is the one used. Any other host goes through the helper. The helper refuses a body over 47000 bytes and writes nothing, so the shell prints `download fail`. An empty body prints `empty`.
+
+The public pool name is `infinitmart`. Both machines use UDP port 7422 on this disc. HTTP port 80 is the usual port. Another HTTP port goes in the address.
 
 Clank P2P forms:
 

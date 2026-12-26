@@ -8,8 +8,6 @@
 | `infinit-build` | Build suite CLI + `gui` — custom names, every feature, full ISO |
 | `infinit-gui` | GTK runner (ISO + optional data) |
 | `infinit` | QEMU launcher (finds tree via `boot/` + `make`) |
-| `run-qemu` | Calls `./infinit` |
-| `build-os` | Wrapper → `tools/host/build-os` |
 | `suite/` | `manifest.json` + suite README |
 | `LICENSE` / `VERSION` / `README.md` | Project metadata |
 | `USER-MANUAL.md` | Symlink → `docs/USER-MANUAL.md` |

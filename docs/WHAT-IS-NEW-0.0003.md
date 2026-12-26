@@ -4,7 +4,7 @@
 **ISO title:** `infinitos0.0003`  
 **Guest script:** `run scripts/whatsnew.tpl`
 
-This document matches the live tree. Experimental host extras (`extras/ai`, `extras/gcs`) and `guest/demos` are **off** in the default distribution seed; manuals still describe the shipped kernel and guest features accurately.
+This document matches the 0.0003 disc. That disc seeds `scripts`, `custom`, `demos`, `docs`, and `boot`. `extras/ai` and `extras/gcs` are not in this tree.
 
 ---
 
@@ -78,7 +78,7 @@ Aliases for download: `dl`, `get`, `fetch`. Bring the link up with `link on` if 
 ## Network, mail, remote
 
 - Clank HTTP client; InfinitMail UDP **7421**; repos **7422**; sites **7424**; `cable` serial.
-- Host remote: `infinit-remote` / `infinitlink`. Guest: `infinit remote`. See [`guides/REMOTE.md`](guides/REMOTE.md).
+- `./infinit remote` puts the guest serial on TCP port 7420. This tree has no `infinit-remote` program. See [`guides/REMOTE.md`](guides/REMOTE.md).
 
 ## Distribution-ready default build (ISO for DVD / USB)
 

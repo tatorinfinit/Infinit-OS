@@ -13,8 +13,9 @@ Only the project tree and the usual host tools (`cc`, `as`, `ld`, `python3`,
 `xorriso` (for a full CD tree). `isoinfo` (from cdrkit/genisoimage) lets the
 launcher extract `DATA.IMG` from the ISO.
 
+From the repo root:
+
 ```bash
-cd /home/oem/Desktop/infinit-os
 ./make
 ```
 
