@@ -1,0 +1,41 @@
+Mart catalog
+
+This folder is the program format. public/manifest is one line per file: name, a space, the size in bytes. The shell reads at most 400 bytes of that file and at most 32 lines. Each name is a leaf in this same folder.
+
+Files
+update.tpl    safe replace. It keeps a hold copy and tells you each step.
+mart.tpl      prompts. Set act, then run mart.
+mart-help.txt this note.
+
+Search on a machine
+link on
+marts list
+repo search update
+
+marts list prints "marts public", then "pool repo-name address", or "none yet" when no public pool answered. The host has to be inside marts list or repo search at the same time. Sitting at the prompt does not listen.
+
+A search hit looks like: repo NAME FILE SIZEb whole
+
+Install
+set act = get
+set name = update.tpl
+set ok = yes
+run mart
+
+repo get replaces users/<you>/repo/download/update.tpl. mart.tpl will not fetch until ok is yes. After it prints saved, stat that path. To put the file somewhere you already use, run update.tpl with src set to the download, dst set to the live name, and hold set to a free name. An existing hold stops the replace. The hold is kept.
+
+Host this catalog
+Copy manifest, update.tpl, mart.tpl, and mart-help.txt into users/<you>/repo/public/.
+link on
+repo on
+repo name YOURNAME
+repo pool name YOURPOOL
+repo pool public
+repo host on
+marts list
+
+repo publish appends a new manifest line even when the name is already there. Copying these files in place keeps one line each. repo host on is what serves them. repo list shows the folder, including manifest.
+
+Join a machine you can reach. The address is the one link printed on that machine. repo join ADDRESS prints joined when the packet is sent. If the host set an invite, use repo join ADDRESS CODE. A search without the code is ignored.
+
+10.0.2.15 is the address the default QEMU window gives this guest. Another window with that same address is not the other machine. 10.0.2.2 is the QEMU gateway.
