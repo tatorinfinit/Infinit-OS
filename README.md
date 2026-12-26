@@ -1,8 +1,8 @@
 # infinit OS
-
-**64-bit Operating System — README**
-
-Version 0.0001 · 64‑bit long mode · Freestanding C and x86‑64 assembly  
+Turn a PC on and start typing.
+The shell speaks TPL. tasm is right there when you want the processor.
+One disc is the whole machine. Boot 0.0003 and log in as root / root.
+Manuals, TPL, and tasm: https://github.com/tatorinfinit/Infinit-OS/wiki
 Author: Tator Infinit  
 Full system reference: `USER-MANUAL.md` (Parts 0–XVI, Chapters 0–52)  
 License: Custom infinit OS License — see `LICENSE`
