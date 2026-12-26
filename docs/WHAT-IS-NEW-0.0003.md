@@ -52,8 +52,11 @@ Aliases for download: `dl`, `get`, `fetch`. Bring the link up with `link on` if 
 ## HomeDesk
 
 - `homedesk` — desktop on the linear framebuffer. Floor is 640×480. Wallpapers are PNGs in `/backgrounds/`.
-- Factory wallpaper: `infinit.png` (`/backgrounds/default`). Add more PNGs (at least 64×64) and use **walls refresh** or right-click **Add wall**.
-- Ctrl+/ path bar; **C** compositor; USB mouse + PS/2 + Ctrl+arrows.
+- Factory wallpaper: `infinit.png` (`/backgrounds/default`). Default fit is stretch, so a resolution change resamples the picture. Add more PNGs (at least 64×64) and use **walls refresh** or right-click **Add wall**.
+- The shell window opens with `infinit OS 0.0003`. It is a separate process until right-click → Shell preferences → Same process. Saved in `homedesk.shell`.
+- Launcher row cabbagé opens the current folder. A folder enters, a file opens, and .. goes up.
+- Right-click: Open, Copy, Cut, Paste, Move, Delete, Rename, Edit, Properties, stamps, Add wall. Arrows and Enter drive that menu, the launcher, and search.
+- Ctrl+/ path bar; **C** compositor; USB mouse + PS/2 + Ctrl+arrows. The pointer has a light core, a soft shadow, and an optional neon rim.
 - Esc closes the desk and returns to the shell prompt `>`. Guide: [`guides/HOMEDESK.md`](guides/HOMEDESK.md).
 
 ## Graphics, sound, draw

@@ -64,7 +64,7 @@ clank example.com
 | Keys | Effect |
 |------|--------|
 | `ted` | Full-screen editor, 256 KiB. Ctrl+S saves. Ctrl+Q quits. A missing file starts empty. |
-| `homedesk` | Desktop. The shell window opens with `infinit OS 0.0003` and runs the kernel TPL and tasm runner. It is a separate process until Shell preferences is set to Same process. Wallpaper `/backgrounds/infinit.png` stretches when the resolution changes. The launcher row cabbagé opens the current folder. Esc returns to the text shell. |
+| `homedesk` | Desktop. The shell window opens with `infinit OS 0.0003` and runs the kernel TPL and tasm runner. It is a separate process until Shell preferences is set to Same process. Wallpaper `/backgrounds/infinit.png` stretches when the resolution changes. The launcher row cabbagé opens the current folder. Right-click runs Open, Copy, Cut, Paste, Move, Delete, Rename, Edit, Properties, stamps, and Add wall. Esc returns to the text shell. |
 | `run name` | Runs `name`, `name.tpl`, `name.tasm`, then `scripts/…` |
 | `./file.tpl` | Runs that file |
 | `file.tpl` | Rejected. The shell prints `use ./ or run`. |

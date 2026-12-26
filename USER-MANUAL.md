@@ -873,6 +873,11 @@ Host-side glTF/OBJ helpers may exist outside the guest; they are not in-kernel.
 | F9 / Ctrl+F9 | Monitor restore; Keep/Revert; clears tiny saved res |
 | Res | Instant switch + always Keep/Revert |
 | Wall | `/backgrounds/*.png` only (skip `launcher.png`, need a full decode and at least 64×64). Factory pick is the file named in `/backgrounds/default`, which is `infinit.png`. A later choice is saved in `users/<you>/homedesk.wall`. |
+| Fit | Default wallpaper fit is stretch, so a resolution change resamples the picture. |
+| Pointer | Light core, soft drop shadow, optional neon rim. Compositor → Color → neon, then color or none. |
+| Right-click | Open, Copy, Cut, Paste, Move, Delete, Rename, Edit, Properties, stamps, Add wall. Rename and Move ask for a name. Each row does that action. |
+| Keys | Arrows move the right-click menu, the launcher, and search, then the icons. Enter runs the highlighted row. |
+| Launcher | cabbagé opens the current folder. A folder enters, a file opens, and .. goes up. |
 | After Esc | The desk closes and the shell prompt `>` is drawn on the same screen. `echo` still returns to that prompt. |
 | shell | Same TPL and tasm runner as the text shell, including connectors and history. It opens with `infinit OS 0.0003`. Default is a separate process (`quit` ends only that window). Right-click → Shell preferences → Same process shares the kernel shell. Saved in `homedesk.shell` |
 | ted | In-desk editor; Save writes into the current desk folder |
