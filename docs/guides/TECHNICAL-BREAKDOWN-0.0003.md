@@ -319,10 +319,10 @@ Host-side seeding for this tree is `tools/host/write_iso.py` (`IFS2` class, used
 ### 8.2 TPL (language + shell)
 
 - Same runner as interactive shell; TPL 0.0003 mechanics (connectors `then`/`and`/`or`/`not`, `if`/`until`/`while`/`def`, `$vars`).
-- Caps: defs body **`MAXDEFB` 1024**; tasks **`NTASK` 4**; cooperative preemption at line boundaries / inside `until`/`sleep` (slice charges, not hardware context switch).
+- Caps: lines, line length, variables, variable text, and def bodies grow until that shell's pool is full (`memory full`). The kernel shell pool is 48 MiB and the HomeDesk shell pool is another 48 MiB. Def count **`MAXDEF` 12**. List count **`MAXLIST` 16**. Call parameters `$1`…`$9` keep 63 characters. Tasks **`NTASK` 4**, each with a 2 MiB script pool. Cooperative preemption at line boundaries / inside `until`/`sleep` (slice charges, not hardware context switch). At the prompt, `inc` and `dec` are tasm instructions.
 - `math` / `fmath` for numbers; fmath is arbitrary-precision decimal in arena `@ FMATH_BASE`.
 - `go <rest>` expands `$vars` then `run_line`; use this for dynamic command execution from scripts.
-- `expand_vars` is **not** applied to every command path—`put`/`open`/`go` are among the expanding paths.
+- `$` expansion is **not** applied on every command path. `put`, `open`, `go`, and `fb` expand.
 
 Reference interpreter for language intent (host, separate tree): TPL 0.0003 under the author’s `tpl` workdir — Infinit’s kernel mirrors the mechanics **without** calling that tree at runtime.
 
@@ -358,7 +358,7 @@ Sanitized printable text; used by host InfinitLink “Show display”.
 ### 9.2 HTTP / clank
 
 - Guest fetches via TCP; in QEMU often to `10.0.2.100:80` host proxy (`tools/host/page`).
-- That helper answers `GET /gh/PATH` from the GitHub `marts` branch, `GET /fetch?u=` for an http or https address, and `GET /mine/NAME` from `tools/host/mine` or `INF_HOST_DIR`. A body over 47000 bytes is refused and nothing is written. The 0.0003 disc keeps 63 characters of one shell word, so the address you type has to be short.
+- That helper answers `GET /gh/PATH` from the GitHub `marts` branch, `GET /fetch?u=` for an http or https address, and `GET /mine/NAME` from `tools/host/mine` or `INF_HOST_DIR`. A body over 47000 bytes is refused and nothing is written. A download address is one shell word, kept whole up to 199 characters.
 - Bare `www.` / `http` / `.com` tokens can dispatch to `clank`.
 
 ### 9.3 InfinitMail — UDP **7421**

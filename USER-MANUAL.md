@@ -1,6 +1,7 @@
 # Infinit OS 0.0003 — System reference
 
 **Version:** 0.0003 (`VERSION`: `infinit os 0.0003`)  
+**Release name:** Longview  
 **ISO title:** `infinitos0.0003` (volume `INFINITOS0.0003`)  
 **TPL help id:** `tpl 0.0003` (`help`)  
 **Architecture:** 64-bit long mode, freestanding C and x86-64 assembly  
@@ -20,7 +21,7 @@ The release you boot and hand out is already built:
 | Data disk | `dist/builds/0.0003/infinit-os-0.0003-data.img` |
 | Pointer | `dist/CURRENT` |
 
-Login is `root` / `root`. HomeDesk opens on `/backgrounds/infinit.png`. The boot image holds a 991-sector kernel (the cap is 1024). The same three files are the GitHub release 0.0003.
+Login is `root` / `root`. HomeDesk opens on `/backgrounds/infinit.png`. The boot image holds a 1014-sector kernel (the cap is 1024). The same three files are the GitHub release 0.0003.
 
 Checked on that build: hard-disk boot and `infinit iso-boot` both reach `ready`, accept `root` / `root`, and `ruby` prints `os  infinit OS 0.0003`.
 
@@ -524,7 +525,9 @@ TPL is the interactive shell and the scripting language. Same runner as tasm (mi
 | `call name args` | Call def/list |
 | Mixed tasm | Auto tasm ops and `tasm`…`end` blocks inside defs/scripts |
 
-Limits (as coded): `MAXL` lines/script buffer, `MAXC` chars/line, `MAXV` vars, `MAXDEF` defs, `MAXDEFB` 1024-byte def bodies, `MAXLIST` lists.
+A line, a variable, the text in a variable, and a routine body grow until that shell's memory is full. The shell prints `memory full` when it is. The shell you type into has 48 MiB for this text. HomeDesk's shell has another 48 MiB. Each of the 4 background scripts has 2 MiB. You can define 12 routines and 16 lists. `$1` through `$9` keep 63 characters each. History keeps 160 lines. `fmath` stores the full decimal in `$ans` when its arena can hold it.
+
+`inc` and `dec` at the prompt are machine instructions. A TPL variable changes when you `set` it. `math` prints an integer sum.
 
 **Try this:**
 ```
@@ -704,7 +707,7 @@ download via METHOD SOURCE to DIR as NAME
 
 Aliases: `dl`, `get`, `fetch`.  
 Custom: `def download_METHOD(src, dest) …` then `download via METHOD …`. Sets `$src`, `$dest`, `$dir`.  
-On this 0.0003 disc, one word of a command holds 63 characters. A longer address is split and a space is inserted, so keep the address short. `./infinit` hands HTTP for `10.0.2.100` port 80 to `tools/host/page`. `download http://10.0.2.100/gh/public/mart.tpl` fetches that file from the GitHub `marts` branch. `download http://10.0.2.100/mine/FILENAME` fetches a file you placed in `tools/host/mine`. A literal IPv4 address is fetched directly, and a port written in the address is the port used. The helper writes nothing when the body is over 47000 bytes, and the shell prints `download fail`.  
+A download address is one shell word. The download command keeps that word whole, up to 199 characters. `./infinit` hands HTTP for `10.0.2.100` port 80 to `tools/host/page`. `download http://10.0.2.100/gh/public/mart.tpl` fetches that file from the GitHub `marts` branch. `download http://10.0.2.100/mine/FILENAME` fetches a file you placed in `tools/host/mine`. A literal IPv4 address is fetched directly, and a port written in the address is the port used. The helper writes nothing when the body is over 47000 bytes, and the shell prints `download fail`.  
 Guest tour: `run scripts/whatsnew.tpl`. Full notes: [`WHAT-IS-NEW-0.0003.md`](WHAT-IS-NEW-0.0003.md).
 
 ---

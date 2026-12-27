@@ -26,12 +26,13 @@ Extension: **`.tpl`**. Help banner id: `tpl 0.0003`.
 
 | Cap | Symbol / note |
 |-----|----------------|
-| Lines / script buffer | `MAXL` |
-| Chars / line | `MAXC` |
-| Variables | `MAXV` |
-| Defs | `MAXDEF` |
-| Def body | `MAXDEFB` (1024 bytes) |
-| Lists | `MAXLIST` |
+| Lines, line length, variables, variable text, def bodies | Grow until that shell's pool is full. The shell prints `memory full` |
+| Defs | `MAXDEF` (12) |
+| Lists | `MAXLIST` (16) |
+| Call parameters `$1`…`$9` | 63 characters each |
+| History | 160 lines |
+
+The shell you type into has 48 MiB for this text. HomeDesk's shell has another 48 MiB. Each of the 4 background scripts has a 2 MiB pool. `fmath` stores the full decimal in `$ans` when the fmath arena can hold it. At the prompt, `inc` and `dec` are machine instructions. A TPL variable changes when you `set` it.
 
 ### Language
 
@@ -42,7 +43,7 @@ Extension: **`.tpl`**. Help banner id: `tpl 0.0003`.
 | `eko` / `echo` / `say` | Print; `$vars` expanded |
 | `math` | Integer ops `+ - * / % ** ^` (`^` is xor) |
 | `fmath` | Any-size decimal engine |
-| `inc` / `dec` | Integer var bump |
+| `inc` / `dec` | Machine instructions at the prompt. `set` changes a TPL variable |
 | `if` / `when` / `unless` … `else` | Prefer `then` / `do` one-liners |
 | `until` / `while` … `end` | Loops; `break` / `continue` |
 | `def name … end` | Multi-line; body may mix TPL + tasm |

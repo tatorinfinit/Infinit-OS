@@ -20,9 +20,6 @@
 #ifndef FMATH_CHUNK
 #define FMATH_CHUNK (64ul * 1024ul) /* bump align / reserve step */
 #endif
-#ifndef FMATH_ANS_CAP
-#define FMATH_ANS_CAP 64 /* chars stored into $ans (full print still streams) */
-#endif
 
 void fmath_init(void);
 /* Handle shell rest after "fmath". Returns 0 on success, -1 on error. */

@@ -81,7 +81,7 @@ download via METHOD SOURCE to DIR as NAME
 
 Aliases: `dl`, `get`, `fetch`. The file lands in the directory you are in. `to home` or `to downloads` uses `users/<you>/download`.
 
-On the 0.0003 disc, one word holds 63 characters. A longer address is split and a space is inserted, so the fetch fails. Use a short address.
+A download address is one shell word. The download command keeps that word whole, up to 199 characters.
 
 `./infinit` sends guest HTTP for `10.0.2.100` port 80 to `tools/host/page`.
 

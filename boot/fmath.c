@@ -31,7 +31,6 @@ static int fm_max_digits;
 static int fm_div_sig;
 static int fm_depth;
 static const char *fm_err;
-static char fm_ans[FMATH_ANS_CAP];
 
 static u8 *fm_base(void) { return (u8 *)(u64)FMATH_BASE; }
 
@@ -887,56 +886,77 @@ static void print_i(int v) {
     print_u64((u64)v);
 }
 
+static int dec_text_len(const Dec *src) {
+    int n = 0, int_digits;
+    if (!src || src->n == 0 || src->sgn == 0) return 1;
+    if (src->n < 0 || src->n > 0x40000000) return -1;
+    if (src->sgn < 0) n++;
+    int_digits = src->exp + 1;
+    if (int_digits < -0x40000000 || int_digits > 0x40000000) return -1;
+    if (int_digits <= 0) {
+        if (-int_digits > 0x40000000 - n - 2 - src->n) return -1;
+        n += 2 + (-int_digits) + src->n;
+    } else if (int_digits >= src->n) {
+        if (int_digits > 0x40000000 - n) return -1;
+        n += int_digits;
+    } else {
+        if (src->n + 1 > 0x40000000 - n) return -1;
+        n += src->n + 1;
+    }
+    return n;
+}
 static void emit_dec(const Dec *src) {
-    int i, int_digits, k = 0;
-    fm_ans[0] = 0;
+    int i, int_digits, k = 0, len;
+    char *ans;
     if (src->n == 0 || src->sgn == 0) {
         putc('0');
         putc('\n');
-        fm_ans[0] = '0';
-        fm_ans[1] = 0;
-        os_set_var("ans", fm_ans);
+        os_set_var("ans", "0");
         return;
     }
+    len = dec_text_len(src);
+    ans = (len > 0) ? (char *)dig_alloc(len + 1) : 0;
     if (src->sgn < 0) {
         putc('-');
-        if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '-';
+        if (ans) ans[k++] = '-';
     }
     int_digits = src->exp + 1;
     if (int_digits <= 0) {
         putc('0');
         putc('.');
-        if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '0';
-        if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '.';
+        if (ans) ans[k++] = '0';
+        if (ans) ans[k++] = '.';
         for (i = 0; i < -int_digits; i++) {
             putc('0');
-            if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '0';
+            if (ans) ans[k++] = '0';
         }
         for (i = 0; i < src->n; i++) {
             char c = (char)('0' + src->d[i]);
             putc(c);
-            if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = c;
+            if (ans) ans[k++] = c;
         }
     } else {
         for (i = 0; i < src->n; i++) {
             if (i == int_digits) {
                 putc('.');
-                if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '.';
+                if (ans) ans[k++] = '.';
             }
             {
                 char c = (char)('0' + src->d[i]);
                 putc(c);
-                if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = c;
+                if (ans) ans[k++] = c;
             }
         }
         for (; i < int_digits; i++) {
             putc('0');
-            if (k < FMATH_ANS_CAP - 1) fm_ans[k++] = '0';
+            if (ans) ans[k++] = '0';
         }
     }
     putc('\n');
-    fm_ans[k] = 0;
-    os_set_var("ans", fm_ans);
+    if (ans) {
+        ans[k] = 0;
+        os_set_var("ans", ans);
+    } else os_set_var("ans", "?");
 }
 
 static int streq(const char *a, const char *b) {
@@ -980,7 +1000,6 @@ void fmath_init(void) {
     fm_div_sig = FMATH_DIV_SIG;
     fm_depth = 0;
     fm_err = 0;
-    fm_ans[0] = 0;
     cancel_armed = 1;
     mem_set(fm_base(), 0, fm_bytes > 4096 ? 4096 : fm_bytes);
 }

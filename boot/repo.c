@@ -29,7 +29,8 @@ int net_udp_recv(u16 dport, u8 *pay, u32 cap, u32 *got, u32 *sip);
 const char *os_user(void);
 const char *os_var(const char *name);
 
-#define REPO_UDP 7422
+#define REPO_PORT_MAIN 7422
+static u16 repo_udp_port = REPO_PORT_MAIN; /* main mart port; repo port NUMBER changes it */
 #define SITE_UDP 7424
 #define REPO_CHUNK 1024
 #define REPO_WHOLE_MAX 1100 /* one UDP datagram after headers — whole by default */
@@ -111,6 +112,23 @@ static void copy_z(char *d, int cap, const char *s) {
         i++;
     }
     d[i] = 0;
+}
+static int parse_port(const char *s, u16 *out) {
+    u32 v = 0;
+    if (!s || !s[0] || !out) return -1;
+    if (streq(s, "main")) {
+        *out = REPO_PORT_MAIN;
+        return 0;
+    }
+    while (*s) {
+        if (*s < '0' || *s > '9') return -1;
+        v = v * 10u + (u32)(*s - '0');
+        if (v > 65535u) return -1;
+        s++;
+    }
+    if (!v) return -1;
+    *out = (u16)v;
+    return 0;
 }
 static void itoa_u(u32 v, char *b) {
     char t[12];
@@ -232,6 +250,15 @@ static void repo_save_cfg(void) {
     while (*s) body[n++] = *s++;
     body[n++] = repo_host ? '1' : '0';
     body[n++] = '\n';
+    s = "port ";
+    while (*s && n < 390) body[n++] = *s++;
+    {
+        char pb[8];
+        itoa_u(repo_udp_port ? repo_udp_port : REPO_PORT_MAIN, pb);
+        s = pb;
+        while (*s && n < 390) body[n++] = *s++;
+    }
+    body[n++] = '\n';
     if (repo_invite[0]) {
         s = "invite ";
         while (*s) body[n++] = *s++;
@@ -308,6 +335,10 @@ static void repo_load_cfg(void) {
         if (streq(key, "name") && val[0]) copy_z(repo_name, 40, val);
         else if (streq(key, "stealth")) repo_stealth = (val[0] == '1');
         else if (streq(key, "host")) repo_host = (val[0] == '1');
+        else if (streq(key, "port")) {
+            u16 p;
+            if (!parse_port(val, &p)) repo_udp_port = p;
+        }
         else if (streq(key, "invite")) copy_z(repo_invite, 32, val);
         else if (streq(key, "download") && val[0]) copy_z(repo_dl, 120, val);
         else if (streq(key, "pool") && val[0]) copy_z(repo_pool_name, 40, val);
@@ -338,6 +369,80 @@ static void repo_load_cfg(void) {
             }
         }
     }
+}
+static void repo_load_port(void) {
+    char path[140];
+    u8 b[512];
+    u32 got = 0;
+    int at = 0;
+    repo_path(path, 140, "config");
+    if (ifs_read(path, b, 511, &got)) return;
+    while (at < (int)got) {
+        char line[120], key[24], val[32];
+        int k = 0, i = 0;
+        u16 p;
+        while (at < (int)got && b[at] != '\n' && k < 119) line[k++] = (char)b[at++];
+        if (at < (int)got && b[at] == '\n') at++;
+        line[k] = 0;
+        while (line[i] && line[i] != ' ' && i < 23) {
+            key[i] = line[i];
+            i++;
+        }
+        key[i] = 0;
+        if (!streq(key, "port")) continue;
+        while (line[i] == ' ') i++;
+        k = 0;
+        while (line[i] && k < 31) val[k++] = line[i++];
+        val[k] = 0;
+        if (!parse_port(val, &p)) repo_udp_port = p;
+    }
+}
+/* Rewrite only the port line so a port change does not drop the saved pool. */
+static void repo_store_port(void) {
+    char path[140], body[512], pb[8];
+    u8 b[512];
+    u32 got = 0;
+    int n = 0, at = 0, saw = 0;
+    const char *s;
+    repo_ensure();
+    repo_path(path, 140, "config");
+    itoa_u(repo_udp_port ? repo_udp_port : REPO_PORT_MAIN, pb);
+    if (ifs_read(path, b, 511, &got) || got > 450) {
+        repo_save_cfg();
+        return;
+    }
+    while (at < (int)got && n < 480) {
+        char line[120];
+        int k = 0, i = 0, is_port = 0;
+        while (at < (int)got && b[at] != '\n' && k < 119) line[k++] = (char)b[at++];
+        if (at < (int)got && b[at] == '\n') at++;
+        line[k] = 0;
+        while (line[i] == ' ') i++;
+        if (line[i] == 'p' && line[i + 1] == 'o' && line[i + 2] == 'r' && line[i + 3] == 't' &&
+            (line[i + 4] == ' ' || line[i + 4] == 0))
+            is_port = 1;
+        if (is_port) {
+            saw = 1;
+            s = "port ";
+            while (*s && n < 500) body[n++] = *s++;
+            s = pb;
+            while (*s && n < 500) body[n++] = *s++;
+            if (n < 511) body[n++] = '\n';
+            continue;
+        }
+        i = 0;
+        while (line[i] && n < 500) body[n++] = line[i++];
+        if (n < 511) body[n++] = '\n';
+    }
+    if (!saw && n < 490) {
+        s = "port ";
+        while (*s && n < 500) body[n++] = *s++;
+        s = pb;
+        while (*s && n < 500) body[n++] = *s++;
+        if (n < 511) body[n++] = '\n';
+    }
+    body[n] = 0;
+    ifs_put(path, body);
 }
 static void pool_touch(const char *name, u32 ip, int stealth) {
     int i, free_i = -1;
@@ -413,7 +518,7 @@ static void marts_announce(void) {
     while (*s) out[m++] = *s++;
     out[m++] = '\n';
     out[m] = 0;
-    net_udp_bcast(REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+    net_udp_bcast(repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
 }
 static void marts_query(void) {
     char out[40];
@@ -421,7 +526,7 @@ static void marts_query(void) {
     const char *s = "IR01N\n\n";
     while (*s) out[m++] = *s++;
     out[m] = 0;
-    if (net_up()) net_udp_bcast(REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+    if (net_up()) net_udp_bcast(repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
 }
 static int invite_ok(const char *msg) {
     char code[32];
@@ -537,11 +642,11 @@ static void repo_announce(void) {
     }
     out[m++] = '\n';
     out[m] = 0;
-    net_udp_bcast(REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+    net_udp_bcast(repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
     {
         int i;
         for (i = 0; i < npool; i++)
-            if (pool[i].ip) net_udp_send(pool[i].ip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+            if (pool[i].ip) net_udp_send(pool[i].ip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
     }
     if (repo_pool_pub && repo_pool_name[0]) marts_announce();
 }
@@ -573,7 +678,7 @@ static void repo_send_hit(u32 dip, const char *fname, u32 fsize) {
     while (*s) out[m++] = *s++;
     out[m++] = '\n';
     out[m] = 0;
-    if (dip) net_udp_send(dip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+    if (dip) net_udp_send(dip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
 }
 static int name_has(const char *name, const char *q) {
     int i, j;
@@ -687,7 +792,7 @@ static void repo_handle(const u8 *pay, u32 n, u32 sip) {
             s = "\nerr=missing\n";
             while (*s) out[m++] = *s++;
             out[m] = 0;
-            if (sip) net_udp_send(sip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+            if (sip) net_udp_send(sip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
             return;
         }
         if (whole_req) {
@@ -711,7 +816,7 @@ static void repo_handle(const u8 *pay, u32 n, u32 sip) {
             s = "\nerr=read\n";
             while (*s) out[m++] = *s++;
             out[m] = 0;
-            if (sip) net_udp_send(sip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+            if (sip) net_udp_send(sip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
             return;
         }
         s = "IR01D\nfile=";
@@ -752,7 +857,7 @@ static void repo_handle(const u8 *pay, u32 n, u32 sip) {
             mem_copy(out + m, raw, got);
             m += (int)got;
         }
-        if (sip) net_udp_send(sip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+        if (sip) net_udp_send(sip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
         return;
     }
     if (msg[4] == 'R') {
@@ -803,7 +908,7 @@ void repo_poll(void) {
         marts_announce();
     if (site_host && (repo_tick & 127) == 0) site_announce();
     for (spins = 0; spins < 6; spins++) {
-        if (!net_udp_recv(REPO_UDP, buf, 1399, &got, &sip)) break;
+        if (!net_udp_recv(repo_udp_port, buf, 1399, &got, &sip)) break;
         if (got) repo_handle(buf, got, sip);
     }
     for (spins = 0; spins < 6; spins++) {
@@ -829,9 +934,9 @@ static void repo_query_pool(const char *q) {
     }
     out[m++] = '\n';
     out[m] = 0;
-    if (!repo_stealth) net_udp_bcast(REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+    if (!repo_stealth) net_udp_bcast(repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
     for (i = 0; i < npool; i++)
-        if (pool[i].ip) net_udp_send(pool[i].ip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+        if (pool[i].ip) net_udp_send(pool[i].ip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
 }
 static int repo_parse_u32(const char *s, u32 *out) {
     u32 v = 0;
@@ -877,10 +982,10 @@ static int repo_recv_piece(u32 ip, const char *file, u32 off, u32 want, int whol
     req[m++] = '\n';
     req[m] = 0;
     for (tries = 0; tries < 4; tries++) {
-        net_udp_send(ip, REPO_UDP, REPO_UDP, (u8 *)req, (u32)m);
+        net_udp_send(ip, repo_udp_port, repo_udp_port, (u8 *)req, (u32)m);
         for (i = 0; i < 40; i++) {
             u32 sip = 0;
-            if (!net_udp_recv(REPO_UDP, buf, 1399, &got, &sip) || !got) continue;
+            if (!net_udp_recv(repo_udp_port, buf, 1399, &got, &sip) || !got) continue;
             if (sip != ip) {
                 repo_handle(buf, got, sip);
                 continue;
@@ -1043,6 +1148,7 @@ int repo_cmd(const char *rest) {
     i = 0;
     while (*p && i < 79) d[i++] = *p++;
     d[i] = 0;
+    repo_load_port();
 
     if (!a[0] || streq(a, "status") || streq(a, "help")) {
         eko("infinit repo p2p");
@@ -1061,7 +1167,15 @@ int repo_cmd(const char *rest) {
             prints(" ");
             eko(repo_pool_pub ? "public" : "private");
         }
-        eko("repo name|publish|host|stealth|invite|join|pool|search|get|to");
+        {
+            char pb[8];
+            prints("port ");
+            itoa_u(repo_udp_port, pb);
+            eko(pb);
+        }
+        eko("repo name|publish|host|stealth|invite|join|pool|search|get|to|port");
+        eko("repo port NUMBER   main port is 7422. both machines use one number");
+        eko("repo port main   returns to 7422");
         eko("repo site host|put|list");
         eko("marts list|add  (optional public pool marketplace)");
         eko("clank p2p://user/page  pool://pool/user/page  site user");
@@ -1078,6 +1192,27 @@ int repo_cmd(const char *rest) {
         copy_z(repo_name, 40, b);
         repo_save_cfg();
         eko("ok");
+        return 0;
+    }
+    if (streq(a, "port")) {
+        u16 p;
+        char pb[8];
+        if (!b[0]) {
+            prints("port ");
+            itoa_u(repo_udp_port, pb);
+            eko(pb);
+            return 0;
+        }
+        if (parse_port(b, &p)) {
+            eko("repo port NUMBER");
+            eko("main port is 7422");
+            return -1;
+        }
+        repo_udp_port = p;
+        repo_store_port();
+        prints("port ");
+        itoa_u(repo_udp_port, pb);
+        eko(pb);
         return 0;
     }
     if (streq(a, "to") || streq(a, "dir") || streq(a, "download")) {
@@ -1241,7 +1376,7 @@ int repo_cmd(const char *rest) {
         }
         out[m++] = '\n';
         out[m] = 0;
-        net_udp_send(ip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+        net_udp_send(ip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
         repo_on = 1;
         repo_save_cfg();
         eko("joined");
@@ -2123,6 +2258,7 @@ int marts_cmd(const char *rest) {
     i = 0;
     while (*p && i < 79) c[i++] = *p++;
     c[i] = 0;
+    repo_load_port();
 
     if (!a[0] || streq(a, "help") || streq(a, "status")) {
         eko("marts  (optional marketplace of named pools)");
@@ -2219,7 +2355,7 @@ int marts_cmd(const char *rest) {
             while (*s) out[m++] = *s++;
             out[m++] = '\n';
             out[m] = 0;
-            net_udp_send(tip, REPO_UDP, REPO_UDP, (u8 *)out, (u32)m);
+            net_udp_send(tip, repo_udp_port, repo_udp_port, (u8 *)out, (u32)m);
         }
         prints("marts add ");
         eko(b);
@@ -2241,6 +2377,7 @@ void repo_init(void) {
     nmarts = 0;
     nsites = 0;
     repo_name[0] = repo_invite[0] = repo_dl[0] = repo_pool_name[0] = 0;
+    repo_udp_port = REPO_PORT_MAIN;
     copy_z(repo_pool_engine, 32, "default");
     mem_set(pool, 0, sizeof pool);
     mem_set(pubs, 0, sizeof pubs);

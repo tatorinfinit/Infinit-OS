@@ -1,7 +1,8 @@
 # infinit OS
 Turn a PC on and start typing.
 The shell speaks TPL. tasm is right there when you want the processor.
-One disc is the whole machine. Boot 0.0003 and log in as root / root.
+One disc is the whole machine. Boot 0.0003 Longview and log in as root / root.
+The shell keeps long lines, long scripts, and as many variables as its memory allows.
 
 Download the release, check the SHA256 sums, then boot. Login is `root` / `root`.
 
@@ -11,8 +12,8 @@ The release is the machine. This page is the map for those files.
 
 | File | Bytes | What it is |
 | --- | --- | --- |
-| [infinit-os-0.0003.iso](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003.iso) | 79517696 | Boot this. It is the full OS. |
-| [infinitos.zip](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinitos.zip) | 79518460 | That ISO plus a short `README.txt`, stored uncompressed. |
+| [infinit-os-0.0003.iso](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003.iso) | 79591424 | Boot this. It is the full OS. Longview. |
+| [infinitos.zip](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinitos.zip) | 79591992 | That ISO plus a short `README.txt`, stored uncompressed. |
 | [infinit-os-0.0003.img](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003.img) | 8388608 | Boot disk. Use it with the data disk. |
 | [infinit-os-0.0003-data.img](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/infinit-os-0.0003-data.img) | 67108864 | File disk. IFS2. |
 | [SHA256SUMS](https://github.com/tatorinfinit/Infinit-OS/releases/download/0.0003/SHA256SUMS) | | The four hashes, in `sha256sum -c` form. |

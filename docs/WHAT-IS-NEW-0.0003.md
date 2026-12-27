@@ -1,6 +1,7 @@
 # Infinit OS 0.0003 — What's New
 
 **Version:** `infinit os 0.0003`  
+**Release name:** Longview  
 **ISO title:** `infinitos0.0003`  
 **Guest script:** `run scripts/whatsnew.tpl`
 
@@ -69,6 +70,10 @@ Aliases for download: `dl`, `get`, `fetch`. Bring the link up with `link on` if 
 - Interactive shell and scripting language; `tasm` is in-kernel x86-64.
 - `fmath` any-size decimal engine; `defaults`/`preset` knobs; cooperative `task`/`schedule`.
 - Run scripts with `run file.tpl` or `./file.tpl`.
+
+## Long lines and long scripts
+
+A line, a variable, the text in a variable, and a routine body grow until that shell's memory is full. The shell prints `memory full` when it is. The shell you type into has 48 MiB for this text. HomeDesk's shell has another 48 MiB. Each of the 4 background scripts has 2 MiB. `fmath` stores the full decimal in `$ans` when its arena can hold it. You can define 12 routines and 16 lists. `$1` through `$9` keep 63 characters each. At the prompt, `inc` and `dec` are machine instructions. A TPL variable changes when you `set` it.
 
 ## Storage and install
 

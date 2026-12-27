@@ -17,6 +17,7 @@ int storage_bringup(void);
 void ifs_drives(void);
 int ifs_use(int index);
 int ifs_format_cur(void);
+void ifs_format_files(int on);
 int ifs_cd(const char *path);
 void ifs_ls(void);
 void ifs_list(const char *path);
@@ -548,7 +549,15 @@ static void log_ch(char c) {
     view_draw();
 }
 
+#define PIPE_CAP 2048
+static char pipe_capb[PIPE_CAP];
+static char pipe_hold[PIPE_CAP];
+static int pipe_cap_n, pipe_hold_n, pipe_on, pipe_has, pipe_busy;
 void putc(char c) {
+    if (pipe_on) {
+        if (pipe_cap_n + 1 < PIPE_CAP) pipe_capb[pipe_cap_n++] = c;
+        return;
+    }
     serial_out(c);
     if (sh_cap) sh_screen_putc(c);
     /* Separate desk process does not write the kernel scrollback. */
@@ -589,7 +598,7 @@ void prints(const char *s) {
 static void tpl_banner(void) {
     u8 saved = color;
     color = theme_banner ? theme_banner : (u8)((theme_bg << 4) | (theme_fg & 0x0f));
-    eko("infinit OS 0.0003");
+    eko("infinit OS 0.0003 Longview");
     color = saved ? saved : (u8)((theme_bg << 4) | (theme_fg & 0x0f));
 }
 
@@ -1163,6 +1172,18 @@ static void clip_copy(const char *s, int n) {
     mem_copy(clipb, s, (u64)n);
     clip_n = n;
 }
+struct tpl_pool;
+static struct tpl_pool *tpl_pool;
+static void *tpl_alloc_p(struct tpl_pool *p, u32 n);
+static char *rl_buf;
+static int rl_cap;
+static char *hd_term;
+static int hd_term_cap;
+static char *in_buf;
+static int in_cap;
+static int rl_fit(char **buf, int *max, int need);
+static int pool_fit(char **slot, int *cap, int need);
+
 static void line_insert(char *buf, int max, int *n, int ch) {
     if (*n + 1 >= max) return;
     if (inpos < *n) mem_move(buf + inpos + 1, buf + inpos, (u64)(*n - inpos));
@@ -1299,6 +1320,7 @@ static int readline(char *buf, int max, int hide, const char *prompt) {
             yscroll = 0;
             for (k = 0; k < clip_n; k++) {
                 if (clipb[k] == '\n' || clipb[k] == '\r') break;
+                if (n + 1 >= max && !rl_fit(&buf, &max, n + 2)) break;
                 line_insert(buf, max, &n, (unsigned char)clipb[k]);
             }
             view_draw();
@@ -1334,7 +1356,7 @@ static int readline(char *buf, int max, int hide, const char *prompt) {
             continue;
         }
         if (c < 32 || c >= 256) continue;
-        if (n + 1 >= max) continue;
+        if (n + 1 >= max && !rl_fit(&buf, &max, n + 2)) continue;
         line_insert(buf, max, &n, c);
         if (inpos == n) serial_out(hide ? '*' : (char)c);
         view_draw();
@@ -1781,32 +1803,61 @@ static void ted_run(const char *spec) {
     view_draw();
 }
 
-/* ── TPL ── */
-#define MAXL 256
+/* ── TPL ──
+   Variables, variable text, and script lines have no fixed count or length.
+   Each shell owns a bump pool. Work stops only when that pool is full.
+   Kernel shell  0x09000000  48 MiB
+   HomeDesk shell 0x0C000000  48 MiB   (ends at 0x0F000000)
+   Task scripts   0x0F000000  4 × 2 MiB (ends at 0x0F800000, before SH_HI)
+   MAXC is only a scratch width for short fields (paths, prompts). */
 #define MAXC 160
-#define MAXV 32
 #define MAXLIST 16
+#define MAXDEF 12
+#define TPL_POOL_BYTES (48UL * 1024UL * 1024UL)
+#define TPL_KERN_BASE 0x09000000UL
+#define TPL_DESK_BASE 0x0C000000UL
+#define TPL_TASK_BASE 0x0F000000UL
+#define TPL_TASK_BYTES (2UL * 1024UL * 1024UL)
 
-static char (*lines)[MAXC];
-static int nlines;
-static char (*vname)[32];
-static char (*vtext)[64];
-static int nvars, nlists, halted, brk, cont, tasm_rec;
+struct tpl_pool {
+    u8 *base;
+    u32 cap;
+    u32 at;
+};
+struct tpl_ctx {
+    struct tpl_pool pool;
+    char **lines;
+    int nlines, lines_cap;
+    char **vname;
+    char **vtext;
+    int *vcap;
+    int nvars, vars_cap;
+};
+
+static struct tpl_ctx ctx_kern, ctx_desk, *ctx;
+static struct tpl_pool *line_pool;
+static char **lines;
+static int nlines, lines_cap;
+static char **vname;
+static char **vtext;
+static int *vcap;
+static int nvars, vars_cap;
+static int nlists, halted, brk, cont, tasm_rec;
 static char listn[MAXLIST][32];
 static int lista[MAXLIST], listb[MAXLIST];
 static char tasm_buf[4096];
 static int tasm_len, tasm_depth;
-#define MAXDEF 12
-#define MAXDEFB 1024
 static char defn[MAXDEF][32];
-static char defb[MAXDEF][MAXDEFB];
+static char *defb[MAXDEF];
 static int ndef;
 static int list_rec, list_depth, list_from, direct_rec, tasm_left, last_ok, stop_run;
 static int if_open, if_yes, loop_rec, loop_depth, loop_from, loop_while, install_rec;
 static int def_rec, def_depth, def_from;
 static char def_hold[32];
-static char def_acc[MAXDEFB];
-static int def_acc_len;
+static char *def_acc;
+static int def_acc_len, def_acc_cap;
+static char *def_exp;
+static int def_exp_n, def_exp_cap;
 static int script_busy;
 static int pipes_n = 1;
 static int time_h12 = 1, time_sec = 1, time_ms = 1;
@@ -1821,7 +1872,7 @@ int os_input(const char *prompt, char *buf, int max) {
     return readline(buf, max - 1, 0, prompt ? prompt : "> ");
 }
 static int ruby_nvol;
-static char loop_cond[160];
+static char *loop_cond;
 static char list_hold[32];
 static char stage[40];
 static int sched_rm;
@@ -1950,41 +2001,362 @@ static void itoa_s(int v, char *o) {
     while (n--) *o++ = b[n];
     *o = 0;
 }
-static int vfind(const char *n, int make) {
+static void *tpl_alloc_p(struct tpl_pool *p, u32 n) {
+    u32 at;
+    if (!p || !p->base || !n) return 0;
+    at = (p->at + 7u) & ~7u;
+    if (at > p->cap || n > p->cap - at) return 0;
+    p->at = at + n;
+    return p->base + at;
+}
+static char *tpl_strdup_p(struct tpl_pool *p, const char *s) {
+    int n = 0, i;
+    char *d;
+    if (!s) s = "";
+    while (s[n]) n++;
+    d = tpl_alloc_p(p, (u32)n + 1);
+    if (!d) return 0;
+    for (i = 0; i < n; i++) d[i] = s[i];
+    d[n] = 0;
+    return d;
+}
+static char *tpl_strndup_p(struct tpl_pool *p, const char *s, int n) {
+    int i;
+    char *d;
+    if (n < 0) n = 0;
+    if (!s) s = "";
+    d = tpl_alloc_p(p, (u32)n + 1);
+    if (!d) return 0;
+    for (i = 0; i < n; i++) d[i] = s[i];
+    d[n] = 0;
+    return d;
+}
+static int pool_fit(char **slot, int *cap, int need) {
+    char *nb;
+    int nc, i, n = 0;
+    if (need < 2) need = 2;
+    if (slot && *slot && cap && *cap >= need) return 1;
+    nc = (cap && *cap > 0) ? *cap * 2 : 256;
+    while (nc < need) {
+        if (nc > 0x40000000) return 0;
+        nc *= 2;
+    }
+    nb = tpl_alloc_p(tpl_pool, (u32)nc);
+    if (!nb) return 0;
+    if (slot && *slot)
+        while ((*slot)[n]) n++;
+    for (i = 0; i < n && i + 1 < nc; i++) nb[i] = (*slot)[i];
+    nb[i] = 0;
+    if (slot) *slot = nb;
+    if (cap) *cap = nc;
+    return 1;
+}
+static int rl_fit(char **buf, int *max, int need) {
+    if (buf && *buf && max && *max >= need) return 1;
+    if (!rl_buf || !buf || *buf != rl_buf) return 0;
+    if (!pool_fit(&rl_buf, &rl_cap, need)) return 0;
+    *buf = rl_buf;
+    if (max) *max = rl_cap;
+    ibuf = rl_buf;
+    return 1;
+}
+static void tpl_pool_init(struct tpl_pool *p, u64 base, u64 bytes) {
+    p->base = (u8 *)base;
+    p->cap = (u32)bytes;
+    p->at = 0;
+}
+static void ctx_flush(void) {
+    if (!ctx) return;
+    ctx->lines = lines;
+    ctx->nlines = nlines;
+    ctx->lines_cap = lines_cap;
+    ctx->vname = vname;
+    ctx->vtext = vtext;
+    ctx->vcap = vcap;
+    ctx->nvars = nvars;
+    ctx->vars_cap = vars_cap;
+}
+static void ctx_bind(struct tpl_ctx *n) {
+    ctx_flush();
+    ctx = n;
+    if (!n) return;
+    lines = n->lines;
+    nlines = n->nlines;
+    lines_cap = n->lines_cap;
+    vname = n->vname;
+    vtext = n->vtext;
+    vcap = n->vcap;
+    nvars = n->nvars;
+    vars_cap = n->vars_cap;
+    tpl_pool = &n->pool;
+    line_pool = tpl_pool;
+}
+static void tpl_init(void) {
+    tpl_pool_init(&ctx_kern.pool, TPL_KERN_BASE, TPL_POOL_BYTES);
+    tpl_pool_init(&ctx_desk.pool, TPL_DESK_BASE, TPL_POOL_BYTES);
+    ctx = 0;
+    lines = 0;
+    nlines = 0;
+    lines_cap = 0;
+    vname = 0;
+    vtext = 0;
+    vcap = 0;
+    nvars = 0;
+    vars_cap = 0;
+    ctx_bind(&ctx_kern);
+}
+static void tpl_text_reset(void) {
+    nvars = 0;
+    nlines = 0;
+    lines = 0;
+    lines_cap = 0;
+    vname = 0;
+    vtext = 0;
+    vcap = 0;
+    vars_cap = 0;
+    def_acc = 0;
+    def_acc_len = 0;
+    def_acc_cap = 0;
+    def_exp = 0;
+    def_exp_n = 0;
+    def_exp_cap = 0;
+    if (tpl_pool) tpl_pool->at = 0;
+    ctx_flush();
+}
+static int vfind_span(const char *n, int nlen) {
     int i, k;
+    if (!n || nlen <= 0) return -1;
     for (i = 0; i < nvars; i++) {
-        if (streq(vname[i], n)) return i;
+        if (!vname[i]) continue;
+        k = 0;
+        while (k < nlen && vname[i][k] && vname[i][k] == n[k]) k++;
+        if (k == nlen && !vname[i][k]) return i;
     }
-    if (!make || nvars >= MAXV) return -1;
-    k = 0;
-    while (n[k] && k < 31) {
-        vname[nvars][k] = n[k];
-        k++;
+    return -1;
+}
+static int vars_ensure(int need) {
+    char **nn, **nt;
+    int *nc;
+    int i, cap;
+    if (need <= vars_cap && vname && vtext && vcap) return 1;
+    cap = vars_cap ? vars_cap * 2 : 16;
+    while (cap < need) {
+        if (cap > 100000000) return 0;
+        cap *= 2;
     }
-    vname[nvars][k] = 0;
-    vtext[nvars][0] = '0';
-    vtext[nvars][1] = 0;
+    nn = tpl_alloc_p(tpl_pool, (u32)cap * (u32)sizeof(char *));
+    nt = tpl_alloc_p(tpl_pool, (u32)cap * (u32)sizeof(char *));
+    nc = tpl_alloc_p(tpl_pool, (u32)cap * (u32)sizeof(int));
+    if (!nn || !nt || !nc) return 0;
+    for (i = 0; i < nvars; i++) {
+        nn[i] = vname[i];
+        nt[i] = vtext[i];
+        nc[i] = vcap[i];
+    }
+    for (; i < cap; i++) {
+        nn[i] = 0;
+        nt[i] = 0;
+        nc[i] = 0;
+    }
+    vname = nn;
+    vtext = nt;
+    vcap = nc;
+    vars_cap = cap;
+    return 1;
+}
+static int vfind(const char *n, int make) {
+    int i, nlen = 0;
+    char *nm, *tx;
+    if (!n || !n[0]) return -1;
+    while (n[nlen]) nlen++;
+    i = vfind_span(n, nlen);
+    if (i >= 0) return i;
+    if (!make) return -1;
+    if (!vars_ensure(nvars + 1)) return -1;
+    nm = tpl_strdup_p(tpl_pool, n);
+    tx = tpl_alloc_p(tpl_pool, 16);
+    if (!nm || !tx) return -1;
+    tx[0] = '0';
+    tx[1] = 0;
+    vname[nvars] = nm;
+    vtext[nvars] = tx;
+    vcap[nvars] = 16;
     return nvars++;
 }
 const char *os_var(const char *name) {
     int id;
     if (!name || !name[0] || !vtext) return "";
     id = vfind(name, 0);
-    if (id < 0) return "";
+    if (id < 0 || !vtext[id]) return "";
     return vtext[id];
 }
-static void set_text(const char *name, const char *text) {
-    int id, k = 0;
-    id = vfind(name, 1);
-    if (id < 0) return;
-    if (!text) text = "";
-    while (text[k] && k < 63) {
-        vtext[id][k] = text[k];
-        k++;
+static int vfit(int id, int need) {
+    char *d;
+    int cap, i, n = 0;
+    if (id < 0 || id >= nvars) return 0;
+    if (need < 2) need = 2;
+    if (vtext[id] && vcap[id] >= need) return 1;
+    cap = vcap[id] >= 16 ? vcap[id] : 16;
+    while (cap < need) {
+        if (cap > 0x40000000) return 0;
+        cap *= 2;
     }
-    vtext[id][k] = 0;
+    d = tpl_alloc_p(tpl_pool, (u32)cap);
+    if (!d) return 0;
+    if (vtext[id])
+        while (vtext[id][n]) n++;
+    for (i = 0; i < n && i + 1 < cap; i++) d[i] = vtext[id][i];
+    d[i] = 0;
+    vtext[id] = d;
+    vcap[id] = cap;
+    return 1;
+}
+static void set_text(const char *name, const char *text) {
+    int id, n = 0, i;
+    if (!text) text = "";
+    while (text[n]) n++;
+    id = vfind(name, 1);
+    if (id < 0 || !vfit(id, n + 1)) {
+        last_ok = 0;
+        eko("memory full");
+        return;
+    }
+    for (i = 0; i < n; i++) vtext[id][i] = text[i];
+    vtext[id][n] = 0;
 }
 void os_set_var(const char *name, const char *text) { set_text(name, text); }
+static int lines_ensure(int need) {
+    char **nl;
+    int i, cap;
+    if (need <= lines_cap && lines) return 1;
+    cap = lines_cap ? lines_cap * 2 : 32;
+    while (cap < need) {
+        if (cap > 100000000) return 0;
+        cap *= 2;
+    }
+    nl = tpl_alloc_p(line_pool ? line_pool : tpl_pool, (u32)cap * (u32)sizeof(char *));
+    if (!nl) return 0;
+    for (i = 0; i < nlines; i++) nl[i] = lines[i];
+    for (; i < cap; i++) nl[i] = 0;
+    lines = nl;
+    lines_cap = cap;
+    return 1;
+}
+static int line_add(char *s) {
+    if (!lines_ensure(nlines + 1)) return 0;
+    lines[nlines++] = s ? s : (char *)"";
+    return 1;
+}
+static int line_push_copy(const char *s) {
+    char *d = tpl_strdup_p(line_pool ? line_pool : tpl_pool, s ? s : "");
+    if (!d) return 0;
+    return line_add(d);
+}
+static int adopt_text(char *text, u32 n) {
+    u32 i = 0;
+    lines = 0;
+    lines_cap = 0;
+    nlines = 0;
+    if (!text) return 1;
+    while (i < n) {
+        u32 start = i, end;
+        char br = 0;
+        while (i < n && text[i] != '\n' && text[i] != '\r') i++;
+        end = i;
+        while (end > start && text[end - 1] == ' ') end--;
+        if (i < n) br = text[i];
+        text[end] = 0;
+        if (!line_add(text + start)) return 0;
+        if (br == '\r') {
+            i++;
+            if (i < n && text[i] == '\n') i++;
+        } else if (br == '\n') i++;
+    }
+    return 1;
+}
+static int def_acc_fit(int need) {
+    char *nb;
+    int nc, i;
+    if (need < 2) need = 2;
+    if (def_acc && def_acc_cap >= need) return 1;
+    nc = def_acc_cap ? def_acc_cap * 2 : 256;
+    while (nc < need) {
+        if (nc > 0x40000000) return 0;
+        nc *= 2;
+    }
+    nb = tpl_alloc_p(tpl_pool, (u32)nc);
+    if (!nb) return 0;
+    for (i = 0; i < def_acc_len; i++) nb[i] = def_acc[i];
+    nb[def_acc_len] = 0;
+    def_acc = nb;
+    def_acc_cap = nc;
+    return 1;
+}
+static void tpl_ctx_clone(struct tpl_ctx *d, struct tpl_ctx *s) {
+    int i, k, n;
+    char *p;
+    const char *t;
+    if (!d || !s) return;
+    if (s == ctx) ctx_flush();
+    d->pool.at = 0;
+    d->lines = 0;
+    d->nlines = 0;
+    d->lines_cap = 0;
+    d->vname = 0;
+    d->vtext = 0;
+    d->vcap = 0;
+    d->nvars = 0;
+    d->vars_cap = 0;
+    if (s->nvars > 0) {
+        d->vname = tpl_alloc_p(&d->pool, (u32)s->nvars * (u32)sizeof(char *));
+        d->vtext = tpl_alloc_p(&d->pool, (u32)s->nvars * (u32)sizeof(char *));
+        d->vcap = tpl_alloc_p(&d->pool, (u32)s->nvars * (u32)sizeof(int));
+        if (!d->vname || !d->vtext || !d->vcap) {
+            d->pool.at = 0;
+            d->vname = 0;
+            d->vtext = 0;
+            d->vcap = 0;
+            eko("memory full");
+            return;
+        }
+        for (i = 0; i < s->nvars; i++) {
+            n = s->vcap && s->vcap[i] > 1 ? s->vcap[i] : 16;
+            d->vname[i] = tpl_strdup_p(&d->pool, s->vname && s->vname[i] ? s->vname[i] : "");
+            p = tpl_alloc_p(&d->pool, (u32)n);
+            if (!d->vname[i] || !p) {
+                eko("memory full");
+                return;
+            }
+            t = s->vtext && s->vtext[i] ? s->vtext[i] : "";
+            k = 0;
+            while (t[k] && k + 1 < n) {
+                p[k] = t[k];
+                k++;
+            }
+            p[k] = 0;
+            d->vtext[i] = p;
+            d->vcap[i] = n;
+        }
+        d->nvars = s->nvars;
+        d->vars_cap = s->nvars;
+    }
+    if (s->nlines > 0 && s->lines) {
+        d->lines = tpl_alloc_p(&d->pool, (u32)s->nlines * (u32)sizeof(char *));
+        if (!d->lines) {
+            eko("memory full");
+            return;
+        }
+        for (i = 0; i < s->nlines; i++) {
+            d->lines[i] = tpl_strdup_p(&d->pool, s->lines[i] ? s->lines[i] : "");
+            if (!d->lines[i]) {
+                eko("memory full");
+                return;
+            }
+        }
+        d->nlines = s->nlines;
+        d->lines_cap = s->nlines;
+    }
+}
 static int good_id(const char *s) {
     int i;
     if (!s || !s[0]) return 0;
@@ -2187,9 +2559,12 @@ static int eval_expr(const char *s) {
     mp = s ? s : "";
     return mp_cmp();
 }
-static int split_logic(const char *s, const char *w, char *left, char *right) {
-    int wn = 0, depth = 0, q = 0, i, k;
-    const char *p, *org = s;
+/* Split on and/or without copying. The space before the word is zeroed for
+   the recursive call, then restored, so a line can be any length. */
+static int split_at(char *s, const char *w, char **hole, char **right) {
+    int wn = 0, depth = 0, q = 0;
+    char *p, *org = s;
+    if (!s) return 0;
     while (w[wn]) wn++;
     for (p = s; *p; p++) {
         if (q) {
@@ -2212,58 +2587,110 @@ static int split_logic(const char *s, const char *w, char *left, char *right) {
         if ((p == org || p[-1] == ' ') && startswith(p, w)) {
             char nch = p[wn];
             if (nch == 0 || nch == ' ') {
-                i = 0;
-                while (org < p && i < 159) left[i++] = *org++;
-                while (i > 0 && left[i - 1] == ' ') i--;
-                left[i] = 0;
-                p += wn;
-                while (*p == ' ') p++;
-                k = 0;
-                while (*p && k < 159) right[k++] = *p++;
-                right[k] = 0;
+                char *e = p;
+                char *r;
+                while (e > org && e[-1] == ' ') e--;
+                if (e <= org) return 0;
+                r = p + wn;
+                while (*r == ' ') r++;
+                *hole = e;
+                *right = r;
                 return 1;
             }
         }
     }
     return 0;
 }
-static void side_text(const char *s, char *o) {
-    char tok[64];
-    int i = 0, id;
-    skipsp(&s);
-    if (*s == '$') s++;
-    if (*s == '"' || *s == '\'') {
-        char q = *s++;
-        while (*s && *s != q && i < 62) o[i++] = *s++;
-        o[i] = 0;
-        return;
-    }
-    while (*s && *s != ' ' && i < 63) tok[i++] = *s++;
-    tok[i] = 0;
-    id = vfind(tok, 0);
-    if (id >= 0) {
-        i = 0;
-        while (vtext[id][i] && i < 62) {
-            o[i] = vtext[id][i];
-            i++;
+static int cut_span(const char *s, const char *w, const char **left, int *ln, const char **right) {
+    int wn = 0;
+    const char *p, *org;
+    if (!s) return 0;
+    org = s;
+    while (w[wn]) wn++;
+    for (p = s; *p; p++) {
+        if ((p == org || p[-1] == ' ') && startswith(p, w)) {
+            char nch = p[wn];
+            if (nch == 0 || nch == ' ') {
+                const char *e = p;
+                while (e > org && e[-1] == ' ') e--;
+                *left = org;
+                *ln = (int)(e - org);
+                p += wn;
+                while (*p == ' ') p++;
+                *right = p;
+                return 1;
+            }
         }
-        o[i] = 0;
+    }
+    return 0;
+}
+static int span_eq(const char *a, int na, const char *b, int nb) {
+    int i;
+    if (na != nb) return 0;
+    for (i = 0; i < na; i++)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+static int span_cmp(const char *a, int na, const char *b, int nb) {
+    int n = na < nb ? na : nb, i;
+    for (i = 0; i < n; i++)
+        if (a[i] != b[i]) return (unsigned char)a[i] - (unsigned char)b[i];
+    return na - nb;
+}
+static void side_span(const char *s, int n, const char **o, int *on) {
+    int i = 0, id;
+    while (i < n && s[i] == ' ') i++;
+    s += i;
+    n -= i;
+    if (n && s[0] == '$') {
+        s++;
+        n--;
+    }
+    if (n && (s[0] == '"' || s[0] == '\'')) {
+        char q = s[0];
+        int k = 1;
+        while (k < n && s[k] != q) k++;
+        *o = s + 1;
+        *on = k - 1;
         return;
     }
     i = 0;
-    while (tok[i] && i < 62) {
-        o[i] = tok[i];
-        i++;
+    while (i < n && s[i] != ' ') i++;
+    id = vfind_span(s, i);
+    if (id >= 0 && vtext[id]) {
+        int k = 0;
+        *o = vtext[id];
+        while (vtext[id][k]) k++;
+        *on = k;
+        return;
     }
-    o[i] = 0;
+    *o = s;
+    *on = i;
+}
+static int span_isnum(const char *s, int n) {
+    char b[64];
+    int i;
+    if (n <= 0 || n >= 63) return 0;
+    for (i = 0; i < n; i++) b[i] = s[i];
+    b[n] = 0;
+    return isnum(b);
+}
+static int span_atoi(const char *s, int n) {
+    char b[64];
+    int i;
+    if (n > 63) n = 63;
+    if (n < 0) n = 0;
+    for (i = 0; i < n; i++) b[i] = s[i];
+    b[n] = 0;
+    return atoi_s(b);
 }
 static int cond_atom(const char *s);
 static int cond_and(const char *s);
 static int cond_true(const char *s);
 static int cond_not(const char *s) {
-    char inner[160];
     int i, n, last, depth;
     skipsp(&s);
+    if (!s) return 0;
     if (word_is(s, "not")) {
         const char *p = s;
         skipsp(&p);
@@ -2285,65 +2712,86 @@ static int cond_not(const char *s) {
         while (s[n]) n++;
         while (n > 0 && s[n - 1] == ' ') n--;
         if (last == n - 1 && last > 0) {
-            i = 0;
-            s++;
-            while (i < last - 1 && i < 159) {
-                inner[i] = s[i];
-                i++;
-            }
-            inner[i] = 0;
-            return cond_true(inner);
+            char *m = (char *)s;
+            char save = m[last];
+            int r;
+            m[last] = 0;
+            r = cond_true(m + 1);
+            m[last] = save;
+            return r;
         }
     }
     return cond_atom(s);
 }
 static int cond_and(const char *s) {
-    char left[160], right[160];
-    if (!split_logic(s, "and", left, right)) return cond_not(s);
-    if (!left[0] || !right[0]) return 0;
-    if (!cond_not(left)) return 0;
-    return cond_and(right);
+    char *hole, *right, save;
+    int ok;
+    if (!s || !split_at((char *)s, "and", &hole, &right)) return cond_not(s);
+    if (!right[0]) return 0;
+    save = *hole;
+    *hole = 0;
+    if (!s[0] || !cond_not(s)) {
+        *hole = save;
+        return 0;
+    }
+    ok = cond_and(right);
+    *hole = save;
+    return ok;
 }
 static int cond_true(const char *s) {
-    char left[160], right[160];
-    if (!split_logic(s, "or", left, right)) return cond_and(s);
-    if (!left[0] || !right[0]) return 0;
-    if (cond_and(left)) return 1;
-    return cond_true(right);
-}
-static int cmp_need(const char *a, const char *b) {
-    while (*a && *a == *b) {
-        a++;
-        b++;
+    char *hole, *right, save;
+    int ok;
+    if (!s || !split_at((char *)s, "or", &hole, &right)) return cond_and(s);
+    if (!right[0]) return 0;
+    save = *hole;
+    *hole = 0;
+    if (!s[0]) {
+        *hole = save;
+        return 0;
     }
-    return (unsigned char)*a - (unsigned char)*b;
+    if (cond_and(s)) {
+        *hole = save;
+        return 1;
+    }
+    ok = cond_true(right);
+    *hole = save;
+    return ok;
 }
 static int cond_atom(const char *s) {
     static const char *ops[] = {
         "-ge", "-le", "-gt", "-lt", "-eq", "-ne", "==", "!=", "<=", ">=", "<", ">", 0
     };
-    char rawl[80], rawr[80], ls[80], rs[80];
-    int i, a, b, lq, rq, numeric;
+    const char *left, *right, *ls, *rs;
+    int i, ln, rn, lsn, rsn, a, b, lq, rq, numeric;
     skipsp(&s);
+    if (!s || !s[0]) return 0;
     for (i = 0; ops[i]; i++) {
-        if (!cut_kw(s, ops[i], rawl, rawr)) continue;
-        lq = (rawl[0] == '"' || rawl[0] == '\'' || rawl[0] == '$');
-        rq = (rawr[0] == '"' || rawr[0] == '\'' || rawr[0] == '$');
-        side_text(rawl, ls);
-        side_text(rawr, rs);
-        numeric = !lq && !rq && isnum(ls) && isnum(rs);
+        int k;
+        if (!cut_span(s, ops[i], &left, &ln, &right)) continue;
+        rn = 0;
+        while (right[rn]) rn++;
+        lq = 0;
+        rq = 0;
+        for (k = 0; k < ln && left[k] == ' '; k++) ;
+        if (k < ln && (left[k] == '"' || left[k] == '\'' || left[k] == '$')) lq = 1;
+        for (k = 0; k < rn && right[k] == ' '; k++) ;
+        if (k < rn && (right[k] == '"' || right[k] == '\'' || right[k] == '$')) rq = 1;
+        side_span(left, ln, &ls, &lsn);
+        side_span(right, rn, &rs, &rsn);
+        numeric = !lq && !rq && span_isnum(ls, lsn) && span_isnum(rs, rsn);
         if (!numeric) {
-            int same = streq(ls, rs);
+            int cmp = span_cmp(ls, lsn, rs, rsn);
+            int same = cmp == 0;
             if (streq(ops[i], "==") || streq(ops[i], "-eq")) return same;
             if (streq(ops[i], "!=") || streq(ops[i], "-ne")) return !same;
-            if (streq(ops[i], "<") || streq(ops[i], "-lt")) return cmp_need(ls, rs) < 0;
-            if (streq(ops[i], ">") || streq(ops[i], "-gt")) return cmp_need(ls, rs) > 0;
-            if (streq(ops[i], "<=") || streq(ops[i], "-le")) return cmp_need(ls, rs) <= 0;
-            if (streq(ops[i], ">=") || streq(ops[i], "-ge")) return cmp_need(ls, rs) >= 0;
+            if (streq(ops[i], "<") || streq(ops[i], "-lt")) return cmp < 0;
+            if (streq(ops[i], ">") || streq(ops[i], "-gt")) return cmp > 0;
+            if (streq(ops[i], "<=") || streq(ops[i], "-le")) return cmp <= 0;
+            if (streq(ops[i], ">=") || streq(ops[i], "-ge")) return cmp >= 0;
             return 0;
         }
-        a = atoi_s(ls);
-        b = atoi_s(rs);
+        a = span_atoi(ls, lsn);
+        b = span_atoi(rs, rsn);
         if (streq(ops[i], "==") || streq(ops[i], "-eq")) return a == b;
         if (streq(ops[i], "!=") || streq(ops[i], "-ne")) return a != b;
         if (streq(ops[i], "<") || streq(ops[i], "-lt")) return a < b;
@@ -2969,7 +3417,7 @@ static void cmd_ruby(const char *rest) {
     puti(b, &n, 16, ruby_nvol);
     b[n] = 0;
     if (!p[0] || streq(p, "all")) {
-        ruby_pair("os", "infinit OS 0.0003");
+        ruby_pair("os", "infinit OS 0.0003 Longview");
         ruby_pair("fs", "IFS2");
         ruby_pair("screen", scr);
         ruby_pair("shell", "tpl");
@@ -2985,7 +3433,7 @@ static void cmd_ruby(const char *rest) {
         ruby_pair("bits", "64");
         return;
     }
-    if (streq(p, "os")) ruby_pair("os", "infinit OS 0.0003");
+    if (streq(p, "os")) ruby_pair("os", "infinit OS 0.0003 Longview");
     else if (streq(p, "fs")) ruby_pair("fs", "IFS2");
     else if (streq(p, "screen")) ruby_pair("screen", scr);
     else if (streq(p, "shell") || streq(p, "shells")) ruby_pair("shell", "tpl");
@@ -3235,6 +3683,22 @@ void download_cmd(const char *rest) {
         i = 0;
         while (*p && *p != ' ' && i < 63) tok[i++] = *p++;
         tok[i] = 0;
+        /* A URL has no spaces. The 63 cap used to split it and glue a space
+           back, so a GitHub address never arrived whole. src holds 199. */
+        if (!have_src && tok[0] &&
+            !streq(tok, "to") && !streq(tok, "into") && !streq(tok, "dir") &&
+            !streq(tok, "as") && !streq(tok, "name") &&
+            !streq(tok, "via") && !streq(tok, "using") && !streq(tok, "with") &&
+            !streq(tok, "method") && !streq(tok, "connect")) {
+            int n = 0;
+            while (tok[n] && n < 199) src[n++] = tok[n];
+            while (*p && *p != ' ' && n < 199) src[n++] = *p++;
+            while (*p && *p != ' ') p++;
+            src[n] = 0;
+            have_src = 1;
+            skipsp(&p);
+            continue;
+        }
         skipsp(&p);
         if (streq(tok, "to") || streq(tok, "into") || streq(tok, "dir")) {
             i = 0;
@@ -3575,6 +4039,10 @@ static int pipe_stages(const char *s) {
             q = *s++;
             continue;
         }
+        if (*s == '|' && s[1] == '|') {
+            s += 2;
+            continue;
+        }
         if (*s == '|') {
             n++;
             s++;
@@ -3584,12 +4052,40 @@ static int pipe_stages(const char *s) {
     }
     return n;
 }
+static int stage_one_word(const char *s) {
+    skipsp(&s);
+    if (!*s) return 0;
+    while (*s && *s != ' ') s++;
+    skipsp(&s);
+    return *s == 0;
+}
+static int stage_is(const char *s, const char *w) {
+    skipsp(&s);
+    while (*w) {
+        if (*s++ != *w++) return 0;
+    }
+    return *s == 0 || *s == ' ';
+}
+static void pipe_first_line(char *dst, int cap) {
+    int i = 0, o = 0;
+    if (!dst || cap < 1) return;
+    while (i < pipe_hold_n &&
+           (pipe_hold[i] == ' ' || pipe_hold[i] == '\n' || pipe_hold[i] == '\r'))
+        i++;
+    while (i < pipe_hold_n && o + 1 < cap) {
+        char c = pipe_hold[i++];
+        if (c == '\n' || c == '\r') break;
+        dst[o++] = c;
+    }
+    while (o > 0 && dst[o - 1] == ' ') o--;
+    dst[o] = 0;
+}
 static int run_pipes(const char *s) {
-    char stage[MAXC];
-    int count, q, n, r;
+    char stage[MAXC], runbuf[MAXC];
+    int count, q, n, r, nested;
     const char *p = s;
     count = pipe_stages(s);
-    if (pipes_n > 0 && count > pipes_n) {
+    if (pipes_n > 0 && count - 1 > pipes_n) {
         char b[12];
         prints("pipes is ");
         itoa_s(pipes_n, b);
@@ -3597,7 +4093,14 @@ static int run_pipes(const char *s) {
         last_ok = 0;
         return 0;
     }
+    nested = pipe_busy;
+    if (!nested) {
+        pipe_busy = 1;
+        pipe_has = 0;
+        pipe_hold_n = 0;
+    }
     while (*p) {
+        int more;
         q = 0;
         n = 0;
         while (*p && n < MAXC - 1) {
@@ -3612,19 +4115,63 @@ static int run_pipes(const char *s) {
                 stage[n++] = *p++;
                 continue;
             }
+            if (*p == '|' && p[1] == '|') {
+                stage[n++] = *p++;
+                if (n < MAXC - 1) stage[n++] = *p++;
+                continue;
+            }
             if (*p == '|') break;
             stage[n++] = *p++;
         }
         while (n > 0 && (stage[n - 1] == ' ' || stage[n - 1] == '&')) n--;
         stage[n] = 0;
-        if (*p == '|') {
+        more = (*p == '|');
+        if (more) {
             p++;
             while (*p == ' ') p++;
         }
-        if (stage[0]) {
-            r = run_chain(stage);
-            if (r > 0 || r == -2 || r == -3 || r == -4 || halted || brk || cont) return r;
+        if (!stage[0]) continue;
+        n = 0;
+        while (stage[n] && n < MAXC - 1) {
+            runbuf[n] = stage[n];
+            n++;
         }
+        runbuf[n] = 0;
+        if (!nested && pipe_has && stage_one_word(stage) && !stage_is(stage, "input")) {
+            char line[MAXC];
+            int k = 0;
+            pipe_first_line(line, MAXC);
+            if (line[0] && n + 1 < MAXC) {
+                runbuf[n++] = ' ';
+                while (line[k] && n < MAXC - 1) runbuf[n++] = line[k++];
+                runbuf[n] = 0;
+            }
+        }
+        if (!nested && more) {
+            pipe_cap_n = 0;
+            pipe_on = 1;
+        } else pipe_on = 0;
+        r = run_chain(runbuf);
+        pipe_on = 0;
+        if (!nested && more) {
+            int i, got = pipe_cap_n;
+            if (got > PIPE_CAP) got = PIPE_CAP;
+            for (i = 0; i < got; i++) pipe_hold[i] = pipe_capb[i];
+            pipe_hold_n = got;
+            pipe_has = 1;
+        } else if (!nested && !more) {
+            pipe_has = 0;
+            pipe_hold_n = 0;
+        }
+        if (r > 0 || r == -2 || r == -3 || r == -4 || halted || brk || cont) {
+            if (!nested) pipe_busy = 0;
+            return r;
+        }
+    }
+    if (!nested) {
+        pipe_on = 0;
+        pipe_busy = 0;
+        pipe_has = 0;
     }
     return 0;
 }
@@ -4040,16 +4587,37 @@ static void def_set(const char *name, const char *body) {
     } else {
         for (k = 0; k < 9; k++) def_poff[id][k] = -1;
     }
-    k = 0;
-    while (t[k] && k < MAXDEFB - 1) {
-        defb[id][k] = t[k];
-        k++;
+    defb[id] = tpl_strdup_p(tpl_pool, t);
+    if (!defb[id]) {
+        last_ok = 0;
+        eko("memory full");
+        return;
     }
-    defb[id][k] = 0;
     eko("ok");
 }
+static int def_exp_add(const char *a) {
+    int m = 0, i, need, nc;
+    char *nb;
+    if (!a) return 1;
+    while (a[m]) m++;
+    need = def_exp_n + m + 1;
+    if (need > def_exp_cap) {
+        nc = def_exp_cap ? def_exp_cap * 2 : 256;
+        while (nc < need) {
+            if (nc > 0x40000000) return 0;
+            nc *= 2;
+        }
+        nb = tpl_alloc_p(tpl_pool, (u32)nc);
+        if (!nb) return 0;
+        for (i = 0; i < def_exp_n; i++) nb[i] = def_exp[i];
+        def_exp = nb;
+        def_exp_cap = nc;
+    }
+    for (i = 0; i < m; i++) def_exp[def_exp_n++] = a[i];
+    def_exp[def_exp_n] = 0;
+    return 1;
+}
 static void def_run(int id, const char *arg) {
-    char buf[MAXC];
     char args_local[9][64];
     char *args[9];
     char argc_s[8];
@@ -4122,46 +4690,86 @@ static void def_run(int id, const char *arg) {
         set_text(nm, val);
         if (i < defpc[id] && defp[id][i][0]) set_text(defp[id][i], val);
     }
-    while (*b && n < MAXC - 1) {
+    def_exp_n = 0;
+    if (def_exp && def_exp_cap > 0) def_exp[0] = 0;
+    if (!b) b = "";
+    while (*b) {
         if (b[0] == '$' && b[1] >= '1' && b[1] <= '9' &&
             (b[2] < '0' || b[2] > '9')) {
-            const char *a = args[b[1] - '1'] ? args[b[1] - '1'] : "";
-            while (*a && n < MAXC - 1) buf[n++] = *a++;
+            if (!def_exp_add(args[b[1] - '1'] ? args[b[1] - '1'] : "")) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
+            }
             b += 2;
         } else if (b[0] == '$' && b[1] == '*') {
-            const char *a = arg;
-            while (*a && n < MAXC - 1) buf[n++] = *a++;
+            if (!def_exp_add(arg)) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
+            }
             b += 2;
         } else if (b[0] == '$' && b[1] == '#') {
-            const char *a = argc_s;
-            while (*a && n < MAXC - 1) buf[n++] = *a++;
+            if (!def_exp_add(argc_s)) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
+            }
             b += 2;
         } else if (b[0] == '$' && startswith(b + 1, "arg") &&
                    !(b[4] == '_' || (b[4] >= 'A' && b[4] <= 'Z') ||
                      (b[4] >= 'a' && b[4] <= 'z') || (b[4] >= '0' && b[4] <= '9'))) {
-            const char *a = arg;
-            while (*a && n < MAXC - 1) buf[n++] = *a++;
+            if (!def_exp_add(arg)) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
+            }
             b += 4;
         } else if (b[0] == '$') {
-            char nm[32];
-            int id2;
-            k = 0;
+            const char *ns;
+            int nl = 0, id2;
             b++;
-            while (((*b >= 'A' && *b <= 'Z') || (*b >= 'a' && *b <= 'z') ||
-                    (*b >= '0' && *b <= '9') || *b == '_') &&
-                   k < 31) {
-                nm[k++] = *b++;
+            ns = b;
+            while ((*b >= 'A' && *b <= 'Z') || (*b >= 'a' && *b <= 'z') ||
+                   (*b >= '0' && *b <= '9') || *b == '_') {
+                b++;
+                nl++;
             }
-            nm[k] = 0;
-            id2 = vfind(nm, 0);
-            if (id2 >= 0) {
-                const char *a = vtext[id2];
-                while (*a && n < MAXC - 1) buf[n++] = *a++;
+            id2 = vfind_span(ns, nl);
+            if (id2 >= 0 && vtext[id2] && !def_exp_add(vtext[id2])) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
             }
-        } else buf[n++] = *b++;
+        } else {
+            char one[2];
+            one[0] = *b++;
+            one[1] = 0;
+            if (!def_exp_add(one)) {
+                last_ok = 0;
+                eko("memory full");
+                if (use_pmem && !pmem_mode) pmem_pop();
+                return;
+            }
+        }
     }
-    buf[n] = 0;
-    exec_mixed(buf);
+    if (!def_exp) {
+        def_exp = tpl_alloc_p(tpl_pool, 4);
+        if (!def_exp) {
+            last_ok = 0;
+            eko("memory full");
+            if (use_pmem && !pmem_mode) pmem_pop();
+            return;
+        }
+        def_exp_cap = 4;
+        def_exp[0] = 0;
+    }
+    exec_mixed(def_exp);
     if (use_pmem && !pmem_mode) pmem_pop();
 }
 static void list_finish(void) {
@@ -4185,10 +4793,11 @@ static void list_finish(void) {
     eko("ok");
 }
 static void tpl_reset(void) {
-    nvars = 0;
+    int di;
+    tpl_text_reset();
+    for (di = 0; di < MAXDEF; di++) defb[di] = 0;
     nlists = 0;
     ndef = 0;
-    nlines = 0;
     list_rec = 0;
     direct_rec = 0;
     tasm_rec = 0;
@@ -4231,20 +4840,16 @@ static int run_range(int a, int b) {
         }
         if (word_is(lines[i], "until") || word_is(lines[i], "while")) {
             const char *p = lines[i];
-            char cond[MAXC], one[MAXC];
-            int isw, e, k = 0;
+            const char *cond_l, *cond_r;
+            int cond_n, isw, e;
             skipsp(&p);
             isw = word_is(p, "while");
             while (*p && *p != ' ') p++;
             skipsp(&p);
-            if (cut_kw(p, "then", cond, one) || cut_kw(p, "do", cond, one)) {
+            if (cut_span(p, "then", &cond_l, &cond_n, &cond_r) ||
+                cut_span(p, "do", &cond_l, &cond_n, &cond_r)) {
                 /* one-line form runs below */
             } else {
-                while (p[k] && k < MAXC - 1) {
-                    cond[k] = p[k];
-                    k++;
-                }
-                cond[k] = 0;
                 e = find_end(i);
                 for (;;) {
                     int ok, c;
@@ -4262,7 +4867,7 @@ static int run_range(int a, int b) {
                         job_detach_req = 0;
                         return 0;
                     }
-                    ok = cond_true(cond);
+                    ok = cond_true(p);
                     if (isw) {
                         if (!ok) break;
                     } else if (ok) break;
@@ -4642,6 +5247,66 @@ static void tpl_bind2(u64 v, const char *name) {
     itoa_s((int)v, b);
     set_text(name, b);
 }
+/* Helper calls are normal C calls. They may change any register.
+   Push every general register except rsp, set the arguments from those
+   saved values, call, then pop them back. keep_rax leaves a return value. */
+static const int save_regs[15] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+static void emit_push_r(int reg) {
+    if (reg >= 8) emit(0x41);
+    emit((u8)(0x50 + (reg & 7)));
+}
+static void emit_pop_r(int reg) {
+    if (reg >= 8) emit(0x41);
+    emit((u8)(0x58 + (reg & 7)));
+}
+static void emit_save_gprs(void) {
+    int i;
+    for (i = 0; i < 15; i++) emit_push_r(save_regs[i]);
+}
+static void emit_restore_gprs(int keep_rax) {
+    int i;
+    for (i = 14; i >= 0; i--) {
+        if (keep_rax && save_regs[i] == 0) {
+            emit(0x48);
+            emit(0x83);
+            emit(0xc4);
+            emit(8); /* drop saved rax; the call's result stays */
+        } else emit_pop_r(save_regs[i]);
+    }
+}
+static int saved_disp(int reg) {
+    int i;
+    for (i = 0; i < 15; i++)
+        if (save_regs[i] == reg) return (14 - i) * 8;
+    return -1;
+}
+/* After emit_save_gprs, copy a saved register (or the old rsp) into dst. */
+static void emit_mov_from_saved(int dst, int src) {
+    int disp;
+    u8 rex = 0x48;
+    if (dst >= 8) rex |= 4;
+    if (src == 4) {
+        emit(rex);
+        emit(0x8d); /* lea dst, [rsp+120] */
+        emit((u8)(0x44 | ((dst & 7) << 3)));
+        emit(0x24);
+        emit(120);
+        return;
+    }
+    disp = saved_disp(src);
+    if (disp < 0) disp = 0;
+    emit(rex);
+    emit(0x8b);
+    emit((u8)(0x44 | ((dst & 7) << 3)));
+    emit(0x24);
+    emit((u8)disp);
+}
+static void emit_call_saved(u64 fn, int keep_rax) {
+    emit_mov_imm(0, fn);
+    emit(0xff);
+    emit(0xd0); /* call rax */
+    emit_restore_gprs(keep_rax);
+}
 static void tasm_call2(void (*fn)(u64, const char *), int reg, const char *s) {
     u8 *dst;
     int n = 0;
@@ -4652,57 +5317,50 @@ static void tasm_call2(void (*fn)(u64, const char *), int reg, const char *s) {
     }
     dst[n] = 0;
     strbase += (u64)(n + 8) & ~(u64)7;
-    emit_rr(0x89, reg, 7);
+    emit_save_gprs();
+    emit_mov_from_saved(7, reg);
     emit_mov_imm(6, (u64)dst);
-    emit_mov_imm(0, (u64)fn);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)fn, 0);
 }
 static void tasm_call1(void (*fn)(u64), int reg) {
-    emit_rr(0x89, reg, 7);
-    emit_mov_imm(0, (u64)fn);
-    emit(0xff);
-    emit(0xd0);
+    emit_save_gprs();
+    emit_mov_from_saved(7, reg);
+    emit_call_saved((u64)fn, 0);
 }
 static void tasm_call0(void (*fn)(void)) {
-    emit_mov_imm(0, (u64)(void *)fn);
-    emit(0xff);
-    emit(0xd0);
+    emit_save_gprs();
+    emit_call_saved((u64)(void *)fn, 0);
 }
 static void tasm_call2abs(void (*fn)(u64, u64), u64 a, u64 b) {
+    emit_save_gprs();
     emit_mov_imm(7, a);
     emit_mov_imm(6, b);
-    emit_mov_imm(0, (u64)(void *)fn);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)(void *)fn, 0);
 }
 /* Emit call fb_roundbox(x,y,w,h,rad,color) — HomeDesk curved blit from tasm. */
 static void tasm_emit_roundbox(u64 x, u64 y, u64 w, u64 h, u64 rad, u64 color) {
+    emit_save_gprs();
     emit_mov_imm(7, x);   /* rdi */
     emit_mov_imm(6, y);   /* rsi */
     emit_mov_imm(2, w);   /* rdx */
     emit_mov_imm(1, h);   /* rcx */
     emit_mov_imm(8, rad); /* r8 */
     emit_mov_imm(9, color); /* r9 */
-    emit_mov_imm(0, (u64)(void *)fb_roundbox);
-    emit(0xff);
-    emit(0xd0); /* call rax */
+    emit_call_saved((u64)(void *)fb_roundbox, 0);
 }
 /* Emit call os_fb_mode_ex(pw,ph,vw,vh) — any aspect, tiny→8K. */
 static void tasm_emit_fbmode(u64 pw, u64 ph, u64 vw, u64 vh) {
+    emit_save_gprs();
     emit_mov_imm(7, pw);
     emit_mov_imm(6, ph);
     emit_mov_imm(2, vw);
     emit_mov_imm(1, vh);
-    emit_mov_imm(0, (u64)(void *)os_fb_mode_ex);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)(void *)os_fb_mode_ex, 0);
 }
 /* Emit call os_fb_jit_compile — bake present binary for current mode. */
 static void tasm_emit_fbjit(void) {
-    emit_mov_imm(0, (u64)(void *)os_fb_jit_compile);
-    emit(0xff);
-    emit(0xd0);
+    emit_save_gprs();
+    emit_call_saved((u64)(void *)os_fb_jit_compile, 0);
 }
 /* Runtime helpers for tasm clock / CMOS */
 static void tasm_clock_set_s(u64 p) {
@@ -4742,10 +5400,9 @@ static void tasm_emit_str_call1(void (*fn)(u64), const char *s) {
     dst[n] = 0;
     strbase += (u64)(n + 8) & ~(u64)7;
     p = (u64)dst;
+    emit_save_gprs();
     emit_mov_imm(7, p);
-    emit_mov_imm(0, (u64)(void *)fn);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)(void *)fn, 0);
 }
 
 static int reg_of(const char *n) {
@@ -4809,10 +5466,9 @@ static void tasm_eko(const char *s) {
     }
     dst[n] = 0;
     strbase += (u64)(n + 8) & ~(u64)7;
+    emit_save_gprs();
     emit_mov_imm(7, (u64)dst); /* rdi = str */
-    emit_mov_imm(0, (u64)(void *)eko); /* rax = eko */
-    emit(0xff);
-    emit(0xd0); /* call rax */
+    emit_call_saved((u64)(void *)eko, 0);
 }
 /* Expand $vars / known TPL values into the assembler text before emit. */
 static void tasm_expand_src(const char *in, char *out, int cap) {
@@ -4848,18 +5504,21 @@ static void tasm_expand_src(const char *in, char *out, int cap) {
 }
 
 static void tasm_emit_width_mask(int reg) {
-    /* AND reg with width mask for 8/16/32 compatibility layer */
+    /* AND reg with width mask for 8/16/32 compatibility layer.
+       The mask lives in a scratch register that is pushed and popped. */
     u64 m = tasm_width_mask();
+    int tmp = (reg == 2) ? 1 : 2;
     if (m == ~0ull) return;
-    emit_mov_imm(2, m); /* rdx = mask */
-    emit_rr(0x21, 2, reg); /* and reg, rdx */
+    emit_push_r(tmp);
+    emit_mov_imm(tmp, m);
+    emit_rr(0x21, tmp, reg);
+    emit_pop_r(tmp);
 }
 static void tasm_emit_beep(u64 hz, u64 ms) {
+    emit_save_gprs();
     emit_mov_imm(7, hz);
     emit_mov_imm(6, ms);
-    emit_mov_imm(0, (u64)(void *)sound_beep);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)(void *)sound_beep, 0);
 }
 static void tasm_emit_subpx(const char *name) {
     /* call os_fb_subpx_set(name) — copy name to strbase */
@@ -4872,10 +5531,9 @@ static void tasm_emit_subpx(const char *name) {
     }
     dst[n] = 0;
     strbase += (u64)(n + 8) & ~(u64)7;
+    emit_save_gprs();
     emit_mov_imm(7, (u64)dst);
-    emit_mov_imm(0, (u64)(void *)os_fb_subpx_set);
-    emit(0xff);
-    emit(0xd0);
+    emit_call_saved((u64)(void *)os_fb_subpx_set, 0);
 }
 
 static void tasm_run(const char *src) {
@@ -4958,15 +5616,13 @@ static void tasm_run(const char *src) {
         else if (streq(cmd, "sound") || streq(cmd, "headphone") || streq(cmd, "phones")) {
             /* Emit runtime toggle so JIT code can enable/disable headphone output */
             if (word_is(rest, "on") || streq(rest, "on")) {
+                emit_save_gprs();
                 emit_mov_imm(7, 1);
-                emit_mov_imm(0, (u64)(void *)sound_set);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)sound_set, 0);
             } else if (word_is(rest, "off") || streq(rest, "off")) {
+                emit_save_gprs();
                 emit_mov_imm(7, 0);
-                emit_mov_imm(0, (u64)(void *)sound_set);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)sound_set, 0);
             } else if (word_is(rest, "toggle") || streq(rest, "toggle")) {
                 sound_set(!sound_get());
             } else {
@@ -4986,11 +5642,10 @@ static void tasm_run(const char *src) {
             ma[k] = 0;
             if (ha[0]) hz = (unsigned)tasm_imm(ha);
             if (ma[0]) ms = (unsigned)tasm_imm(ma);
+            emit_save_gprs();
             emit_mov_imm(7, (u64)hz);
             emit_mov_imm(6, (u64)ms);
-            emit_mov_imm(0, (u64)(void *)sound_beep);
-            emit(0xff);
-            emit(0xd0);
+            emit_call_saved((u64)(void *)sound_beep, 0);
         } else if (streq(cmd, "tone") || streq(cmd, "note")) {
             /* alias: tone hz ms — same as beep, sound-capable JIT */
             char ha[32], ma[32];
@@ -5108,10 +5763,9 @@ static void tasm_run(const char *src) {
             if (!a[0] || streq(a, "mode")) {
                 tasm_emit_subpx(b[0] ? b : "rgb");
             } else if (streq(a, "alpha")) {
+                emit_save_gprs();
                 emit_mov_imm(7, (u64)tasm_imm(b[0] ? b : "1000"));
-                emit_mov_imm(0, (u64)(void *)os_fb_subpx_alpha);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)os_fb_subpx_alpha, 0);
             } else if (streq(a, "off") || streq(a, "rgb") || streq(a, "bgr") || streq(a, "rgbw") ||
                        streq(a, "pentile") || streq(a, "vstripe") || streq(a, "bayer") ||
                        streq(a, "delta") || streq(a, "quad") || streq(a, "single") ||
@@ -5145,10 +5799,9 @@ static void tasm_run(const char *src) {
                 emit_mov_imm(7, (u64)tasm_imm(a));
                 emit_mov_imm(6, (u64)tasm_imm(b));
                 emit_mov_imm(2, c[0] ? (u64)tasm_imm(c) : 0xffffffull);
+                emit_save_gprs();
                 emit_mov_imm(1, d[0] ? (u64)tasm_imm(d) : 1000ull);
-                emit_mov_imm(0, (u64)(void *)os_fb_pixel_sub);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)os_fb_pixel_sub, 0);
             }
         } else if (streq(cmd, "time") || streq(cmd, "date") || streq(cmd, "clock")) {
             /* High-level CMOS clock from tasm (same parser as shell time set) */
@@ -5174,11 +5827,10 @@ static void tasm_run(const char *src) {
                 eko("cmos_w reg, val");
             } else tasm_call2abs(tasm_cmos_w2, (u64)tasm_imm(da), (u64)tasm_imm(sb));
         } else if (streq(cmd, "cmos_r") || streq(cmd, "cmosr")) {
-            /* cmos_r reg  → rax */
+            /* cmos_r reg → rax. Restore every register except that result. */
+            emit_save_gprs();
             emit_mov_imm(7, (u64)tasm_imm(rest[0] ? rest : "0"));
-            emit_mov_imm(0, (u64)(void *)tasm_cmos_r1);
-            emit(0xff);
-            emit(0xd0);
+            emit_call_saved((u64)(void *)tasm_cmos_r1, 1);
         } else if (streq(cmd, "halt") || streq(cmd, "ret")) emit_ret();
         else if (streq(cmd, "roundbox") || streq(cmd, "rbox")) {
             /* roundbox x y w h rad color — curved window blit (bones.S machine code) */
@@ -5234,16 +5886,14 @@ static void tasm_run(const char *src) {
             c[i] = 0;
             if (!a[0] || !b[0]) eko("fbpx x y [color]");
             else {
+                emit_save_gprs();
                 emit_mov_imm(7, 1); /* rdi = enable objects */
-                emit_mov_imm(0, (u64)(void *)os_fb_store_set);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)os_fb_store_set, 0);
+                emit_save_gprs();
                 emit_mov_imm(7, (u64)tasm_imm(a));
                 emit_mov_imm(6, (u64)tasm_imm(b));
                 emit_mov_imm(2, c[0] ? (u64)tasm_imm(c) : 0x00ffffffull);
-                emit_mov_imm(0, (u64)(void *)os_fb_px_set);
-                emit(0xff);
-                emit(0xd0);
+                emit_call_saved((u64)(void *)os_fb_px_set, 0);
             }
         } else if (streq(cmd, "fbmode") || streq(cmd, "fb_mode")) {
             /* fbmode W H [VW VH] — physical + optional virtual canvas */
@@ -5737,7 +6387,11 @@ static int tpl_lower_line(const char *line, char *o, int *np, int cap) {
     if (streq(cmd, "if") || streq(cmd, "when") || streq(cmd, "unless")) {
         char cond[MAXC], body[MAXC], lab[16], num[16];
         int unless = streq(cmd, "unless");
-        int ne, use_je, k = 0, base, rv;
+        int ne, use_je, k = 0, base, rv, rl = 0;
+        const char *rp = rest ? rest : "";
+        while (rp[rl]) rl++;
+        /* A long line stays with the interpreter. cut_kw would clip it. */
+        if (rl >= MAXC - 1) return 0;
         if (!cut_kw(rest, "then", cond, body) && !cut_kw(rest, "do", cond, body)) return 0;
         if (!split_expr(cond, left, op, right)) return 0;
         ne = op[0] == '!' && op[1] == '=';
@@ -5784,11 +6438,17 @@ static int tpl_try_jit(const char *cmd, const char *rest) {
           streq(cmd, "set") || streq(cmd, "math") || streq(cmd, "if") ||
           streq(cmd, "when") || streq(cmd, "unless")))
         return 0;
-    while (cmd[i] && k < MAXC - 2) line[k++] = cmd[i++];
-    if (rest && rest[0] && k < MAXC - 2) {
+    while (cmd[i]) {
+        if (k >= MAXC - 2) return 0;
+        line[k++] = cmd[i++];
+    }
+    if (rest && rest[0]) {
+        int rl = 0;
+        while (rest[rl]) rl++;
+        if (k + 1 + rl >= MAXC) return 0;
         line[k++] = ' ';
         i = 0;
-        while (rest[i] && k < MAXC - 1) line[k++] = rest[i++];
+        while (rest[i]) line[k++] = rest[i++];
     }
     line[k] = 0;
     if (!tpl_lower_line(line, out, &n, 680)) return 0;
@@ -6268,27 +6928,69 @@ static int resolve_script(const char *name, u8 *buf, u32 cap, u32 *got, char *us
     }
     return -1;
 }
-static void load_lines_from(const u8 *buf, u32 got) {
-    u32 at = 0;
-    int col = 0;
-    nlines = 0;
-    while (at < got && nlines < MAXL) {
-        char ch = (char)buf[at++];
-        if (ch == '\r') continue;
-        if (ch == '\n') {
-            while (col > 0 && lines[nlines][col - 1] == ' ') col--;
-            lines[nlines][col] = 0;
-            nlines++;
-            col = 0;
-            continue;
+static int script_find(const char *name, char *used, int ucap) {
+    char base[80], path[96];
+    u32 sz = 0;
+    if (!name || !name[0]) return -1;
+    copy_path(base, 80, name);
+    if (!base[0]) return -1;
+    if (!ifs_stat(base, &sz)) {
+        copy_path(used, ucap, base);
+        return 0;
+    }
+    if (!has_script_ext(base)) {
+        path_join3(path, 96, base, ".tpl", "");
+        if (!ifs_stat(path, &sz)) {
+            copy_path(used, ucap, path);
+            return 0;
         }
-        if (col < MAXC - 1) lines[nlines][col++] = ch;
+        path_join3(path, 96, base, ".tasm", "");
+        if (!ifs_stat(path, &sz)) {
+            copy_path(used, ucap, path);
+            return 0;
+        }
     }
-    if (col && nlines < MAXL) {
-        while (col > 0 && lines[nlines][col - 1] == ' ') col--;
-        lines[nlines][col] = 0;
-        nlines++;
+    path_join3(path, 96, "scripts/", base, "");
+    if (!ifs_stat(path, &sz)) {
+        copy_path(used, ucap, path);
+        return 0;
     }
+    if (!has_script_ext(base)) {
+        path_join3(path, 96, "scripts/", base, ".tpl");
+        if (!ifs_stat(path, &sz)) {
+            copy_path(used, ucap, path);
+            return 0;
+        }
+        path_join3(path, 96, "scripts/", base, ".tasm");
+        if (!ifs_stat(path, &sz)) {
+            copy_path(used, ucap, path);
+            return 0;
+        }
+    }
+    return -1;
+}
+static char *script_load(const char *path, u32 *got, struct tpl_pool *pool) {
+    u32 sz = 0;
+    char *text;
+    u32 i;
+    int rr;
+    if (got) *got = 0;
+    if (ifs_stat(path, &sz)) return 0;
+    text = tpl_alloc_p(pool, sz + 1);
+    if (!text) {
+        if (got) *got = 0xffffffffu;
+        return 0;
+    }
+    if (sz) {
+        rr = ifs_read(path, (u8 *)text, sz, &sz);
+        if (rr) return 0;
+    }
+    text[sz] = 0;
+    for (i = 0; i < sz; i++) {
+        if (!text[i]) return 0;
+    }
+    if (got) *got = sz;
+    return text;
 }
 static int find_tasm_end(int from) {
     int d = 1, i;
@@ -6304,27 +7006,77 @@ static int find_tasm_end(int from) {
     }
     return nlines;
 }
+static char *tasm_block;
+static int tasm_block_cap;
 static void tasm_run_lines(int a, int b) {
-    char block[2048];
-    int n = 0, i, k;
-    for (i = a; i < b && n < 2040; i++) {
+    int n = 0, i, k, need;
+    for (i = a; i < b; i++) {
         k = 0;
-        while (lines[i][k] && n < 2040) block[n++] = lines[i][k++];
-        if (n < 2040) block[n++] = '\n';
+        if (!lines[i]) continue;
+        while (lines[i][k]) k++;
+        need = n + k + 2;
+        if (!tasm_block || tasm_block_cap < need) {
+            if (tasm_block) tasm_block[n] = 0;
+            if (!pool_fit(&tasm_block, &tasm_block_cap, need)) {
+                last_ok = 0;
+                eko("memory full");
+                return;
+            }
+        }
+        k = 0;
+        while (lines[i][k]) tasm_block[n++] = lines[i][k++];
+        tasm_block[n++] = '\n';
     }
-    block[n] = 0;
-    if (n) tasm_run(block);
+    if (!n || !tasm_block) return;
+    tasm_block[n] = 0;
+    tasm_run(tasm_block);
 }
 /* Run TPL and tasm together from a text buffer (defs / one-shot). */
+static int mix_add(char **block, int *cap, int *bi, const char *line) {
+    int n = 0, need, nc, i;
+    char *nb;
+    if (!line) line = "";
+    while (line[n]) n++;
+    need = *bi + n + 2;
+    if (need > *cap) {
+        nc = *cap ? *cap * 2 : 256;
+        while (nc < need) {
+            if (nc > 0x40000000) return 0;
+            nc *= 2;
+        }
+        nb = tpl_alloc_p(tpl_pool, (u32)nc);
+        if (!nb) return 0;
+        for (i = 0; i < *bi; i++) nb[i] = (*block)[i];
+        *block = nb;
+        *cap = nc;
+    }
+    for (i = 0; i < n; i++) (*block)[(*bi)++] = line[i];
+    (*block)[(*bi)++] = '\n';
+    (*block)[*bi] = 0;
+    return 1;
+}
 static void exec_mixed(const char *src) {
-    char line[MAXC], block[2048];
-    const char *p = src ? src : "";
-    int in_tasm = 0, depth = 0, bi = 0, n, k;
+    char *p = (char *)(src ? src : "");
+    char *block = 0;
+    int in_tasm = 0, depth = 0, bi = 0, bcap = 0;
     while (*p || in_tasm) {
-        n = 0;
-        while (*p && *p != '\n' && n < MAXC - 1) line[n++] = *p++;
-        if (*p == '\n') p++;
-        line[n] = 0;
+        char *nl, *line, save = 0;
+        int had = 0, k;
+        if (!*p) {
+            if (block) {
+                block[bi] = 0;
+                tasm_run(block);
+            }
+            break;
+        }
+        nl = p;
+        while (*nl && *nl != '\n') nl++;
+        if (*nl == '\n') {
+            save = *nl;
+            *nl = 0;
+            had = 1;
+        }
+        line = p;
         k = 0;
         while (line[k] == ' ') k++;
         if (in_tasm) {
@@ -6335,26 +7087,37 @@ static void exec_mixed(const char *src) {
             if (word_is(line + k, "end")) {
                 depth--;
                 if (depth <= 0) {
-                    block[bi] = 0;
-                    tasm_run(block);
+                    if (block) {
+                        block[bi] = 0;
+                        tasm_run(block);
+                    }
                     in_tasm = 0;
                     bi = 0;
-                    if (!*p) break;
+                    if (had) *nl = save;
+                    if (!had) break;
+                    p = nl + 1;
                     continue;
                 }
             }
-            k = 0;
-            while (line[k] && bi < 2040) block[bi++] = line[k++];
-            if (bi < 2040) block[bi++] = '\n';
-            if (!*p && in_tasm) {
+            if (!mix_add(&block, &bcap, &bi, line)) {
+                if (had) *nl = save;
+                last_ok = 0;
+                eko("memory full");
+                return;
+            }
+            if (had) *nl = save;
+            if (!had) {
                 block[bi] = 0;
                 tasm_run(block);
                 break;
             }
+            p = nl + 1;
             continue;
         }
         if (!line[k] || line[k] == '#' || startswith(line + k, "rem")) {
-            if (!*p) break;
+            if (had) *nl = save;
+            if (!had) break;
+            p = nl + 1;
             continue;
         }
         if (word_is(line + k, "tasm")) {
@@ -6365,59 +7128,96 @@ static void exec_mixed(const char *src) {
                 in_tasm = 1;
                 depth = 1;
                 bi = 0;
-                if (!*p) break;
+                if (had) *nl = save;
+                if (!had) break;
+                p = nl + 1;
                 continue;
             }
-            /* tasm one-liner or tasm file — fall through to run_line */
         }
         if (is_tasm_line(line + k)) {
             bi = 0;
-            k = 0;
-            while (line[k] && bi < 2040) block[bi++] = line[k++];
-            if (bi < 2040) block[bi++] = '\n';
+            if (!mix_add(&block, &bcap, &bi, line)) {
+                if (had) *nl = save;
+                last_ok = 0;
+                eko("memory full");
+                return;
+            }
+            if (had) *nl = save;
+            p = had ? nl + 1 : nl;
             while (*p) {
-                n = 0;
-                while (*p && *p != '\n' && n < MAXC - 1) line[n++] = *p++;
-                if (*p == '\n') p++;
-                line[n] = 0;
-                k = 0;
-                while (line[k] == ' ') k++;
-                if (!is_tasm_line(line + k)) {
-                    /* push back: handle this line as TPL after flush */
+                char *nl2 = p, save2 = 0;
+                int had2 = 0, k2 = 0;
+                while (*nl2 && *nl2 != '\n') nl2++;
+                if (*nl2 == '\n') {
+                    save2 = *nl2;
+                    *nl2 = 0;
+                    had2 = 1;
+                }
+                while (p[k2] == ' ') k2++;
+                if (!is_tasm_line(p + k2)) {
+                    if (had2) *nl2 = save2;
                     block[bi] = 0;
                     tasm_run(block);
+                    if (had2) {
+                        *nl2 = 0;
+                        had = 1;
+                        nl = nl2;
+                        save = save2;
+                    } else had = 0;
+                    line = p;
                     goto handle_tpl;
                 }
-                k = 0;
-                while (line[k] && bi < 2040) block[bi++] = line[k++];
-                if (bi < 2040) block[bi++] = '\n';
+                if (!mix_add(&block, &bcap, &bi, p)) {
+                    if (had2) *nl2 = save2;
+                    last_ok = 0;
+                    eko("memory full");
+                    return;
+                }
+                if (had2) *nl2 = save2;
+                if (!had2) {
+                    p = nl2;
+                    break;
+                }
+                p = nl2 + 1;
             }
             block[bi] = 0;
             tasm_run(block);
             break;
         }
-handle_tpl:
+    handle_tpl:
         run_line(line);
+        if (had) *nl = save;
         if (halted || stop_run) break;
-        if (!*p) break;
+        if (!had) break;
+        p = nl + 1;
     }
 }
 static int run_script(const char *name) {
-    u8 *buf = (u8 *)0x500000UL;
     u32 got = 0;
     char used[96];
+    char *text;
     int was;
     if (!name || !name[0]) {
         eko("run name");
         return -1;
     }
-    if (resolve_script(name, buf, 32768, &got, used, 96)) {
+    if (script_find(name, used, 96)) {
         eko("no file");
+        return -1;
+    }
+    text = script_load(used, &got, line_pool ? line_pool : tpl_pool);
+    if (!text) {
+        eko(got == 0xffffffffu ? "memory full" : "Not a text file");
         return -1;
     }
     was = script_busy;
     script_busy = 1;
-    load_lines_from(buf, got);
+    if (!adopt_text(text, got)) {
+        script_busy = was;
+        last_ok = 0;
+        eko("memory full");
+        return -1;
+    }
     index_lists();
     run_range(0, nlines);
     script_busy = was;
@@ -6458,29 +7258,122 @@ static int parse_color(const char *s, u32 *c) {
     *c = (u32)v;
     return 1;
 }
-static void expand_vars(const char *in, char *out, int cap) {
-    int n = 0;
-    if (!in) in = "";
-    while (*in && n + 1 < cap) {
-        if (*in == '$') {
-            char name[32];
-            int k = 0, id;
-            const char *t;
-            in++;
-            while ((*in >= 'A' && *in <= 'Z') || (*in >= 'a' && *in <= 'z') ||
-                   (*in >= '0' && *in <= '9') || *in == '_') {
-                if (k < 31) name[k++] = *in;
-                in++;
+static int ident_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+#define EXP_NEST 8
+static char *exp_slot[EXP_NEST];
+static int exp_slot_cap[EXP_NEST];
+static int exp_live;
+static char *fb_line;
+static int fb_cap;
+static char *go_line;
+static int go_cap;
+static char *open_line;
+static int open_cap;
+static char *put_line;
+static int put_cap;
+
+static int expand_measure(const char *in) {
+    int need = 1;
+    const char *p = in ? in : "";
+    while (*p) {
+        if (*p == '$') {
+            const char *ns;
+            int nl = 0, id, k;
+            p++;
+            ns = p;
+            while (ident_char(*p)) {
+                p++;
+                nl++;
             }
-            name[k] = 0;
-            id = vfind(name, 0);
-            t = id >= 0 ? vtext[id] : "";
-            while (*t && n + 1 < cap) out[n++] = *t++;
+            id = vfind_span(ns, nl);
+            if (id >= 0 && vtext && vtext[id]) {
+                k = 0;
+                while (vtext[id][k]) k++;
+                need += k;
+            }
             continue;
         }
-        out[n++] = *in++;
+        need++;
+        p++;
+    }
+    return need;
+}
+static void expand_release(void) {
+    if (exp_live > 0) exp_live--;
+}
+static char *expand_full(const char *in) {
+    int d, need, n = 0;
+    const char *p;
+    char *out;
+    if (exp_live >= EXP_NEST) {
+        last_ok = 0;
+        eko("memory full");
+        return 0;
+    }
+    d = exp_live;
+    need = expand_measure(in);
+    if (!pool_fit(&exp_slot[d], &exp_slot_cap[d], need)) {
+        last_ok = 0;
+        eko("memory full");
+        return 0;
+    }
+    out = exp_slot[d];
+    p = in ? in : "";
+    while (*p) {
+        if (*p == '$') {
+            const char *ns, *t;
+            int nl = 0, id;
+            p++;
+            ns = p;
+            while (ident_char(*p)) {
+                p++;
+                nl++;
+            }
+            id = vfind_span(ns, nl);
+            t = (id >= 0 && vtext && vtext[id]) ? vtext[id] : "";
+            while (*t) out[n++] = *t++;
+            continue;
+        }
+        out[n++] = *p++;
     }
     out[n] = 0;
+    exp_live++;
+    return out;
+}
+/* Copy the expansion into a reused slot so the caller can nest another expand. */
+static char *take_expand(char **slot, int *cap, const char *in) {
+    char *e, *nb;
+    int n = 0, i, nc;
+    e = expand_full(in);
+    if (!e) return 0;
+    while (e[n]) n++;
+    if (!*slot || *cap < n + 1) {
+        nc = *cap ? *cap * 2 : 256;
+        while (nc < n + 1) {
+            if (nc > 0x40000000) {
+                expand_release();
+                last_ok = 0;
+                eko("memory full");
+                return 0;
+            }
+            nc *= 2;
+        }
+        nb = tpl_alloc_p(tpl_pool, (u32)nc);
+        if (!nb) {
+            expand_release();
+            last_ok = 0;
+            eko("memory full");
+            return 0;
+        }
+        *slot = nb;
+        *cap = nc;
+    }
+    for (i = 0; i <= n; i++) (*slot)[i] = e[i];
+    expand_release();
+    return *slot;
 }
 static int next_word(const char **s, char *w, int n) {
     int i = 0;
@@ -8629,16 +9522,14 @@ struct sh_sess {
     int brk, cont, stop_run, script_busy;
     char list_hold[32];
     char def_hold[32];
-    char loop_cond[160];
+    char *loop_cond;
     char listn[MAXLIST][32];
     int lista[MAXLIST], listb[MAXLIST];
     char defn[MAXDEF][32];
-    char defb[MAXDEF][MAXDEFB];
-    char def_acc[MAXDEFB];
+    char *defb[MAXDEF];
+    char *def_acc;
+    int def_acc_cap;
     char tasm_buf[4096];
-    char vname[MAXV][32];
-    char vtext[MAXV][64];
-    char lines[MAXL][MAXC];
     char last_cmd[160];
 };
 static struct sh_sess sh_desk;
@@ -8680,23 +9571,38 @@ static void sh_sess_save(struct sh_sess *s) {
     s->script_busy = script_busy;
     mem_copy(s->list_hold, list_hold, 32);
     mem_copy(s->def_hold, def_hold, 32);
-    mem_copy(s->loop_cond, loop_cond, 160);
     mem_copy(s->listn, listn, sizeof s->listn);
     mem_copy(s->lista, lista, sizeof s->lista);
     mem_copy(s->listb, listb, sizeof s->listb);
     mem_copy(s->defn, defn, sizeof s->defn);
-    mem_copy(s->defb, defb, sizeof s->defb);
-    mem_copy(s->def_acc, def_acc, sizeof s->def_acc);
     mem_copy(s->tasm_buf, tasm_buf, sizeof s->tasm_buf);
-    mem_copy(s->vname, vname, sizeof s->vname);
-    mem_copy(s->vtext, vtext, sizeof s->vtext);
-    mem_copy(s->lines, lines, sizeof s->lines);
     mem_copy(s->last_cmd, last_cmd, sizeof s->last_cmd);
+    {
+        struct tpl_ctx *dest = (s == &sh_desk) ? &ctx_desk : &ctx_kern;
+        int cross = dest != ctx;
+        int di;
+        /* Clone rewinds the destination pool. Copy def text after that. */
+        if (cross) tpl_ctx_clone(dest, ctx ? ctx : &ctx_kern);
+        else ctx_flush();
+        if (cross) {
+            s->loop_cond = loop_cond ? tpl_strdup_p(&dest->pool, loop_cond) : 0;
+            s->def_acc = def_acc ? tpl_strdup_p(&dest->pool, def_acc) : 0;
+            for (di = 0; di < MAXDEF; di++)
+                s->defb[di] = (di < ndef && defb[di]) ? tpl_strdup_p(&dest->pool, defb[di]) : 0;
+        } else {
+            s->loop_cond = loop_cond;
+            s->def_acc = def_acc;
+            for (di = 0; di < MAXDEF; di++) s->defb[di] = defb[di];
+        }
+        s->def_acc_cap = s->def_acc ? s->def_acc_len + 1 : 0;
+    }
 }
 static void sh_sess_load(const struct sh_sess *s) {
-    nvars = s->nvars;
+    struct tpl_ctx *dest = (s == &sh_desk) ? &ctx_desk : &ctx_kern;
+    /* Bind first. Vars and lines live in that pool, and binding flushes
+       the outgoing shell with its own counts still intact. */
+    ctx_bind(dest);
     nlists = s->nlists;
-    nlines = s->nlines;
     ndef = s->ndef;
     last_ok = s->last_ok;
     pipes_n = s->pipes_n;
@@ -8728,18 +9634,19 @@ static void sh_sess_load(const struct sh_sess *s) {
     script_busy = s->script_busy;
     mem_copy(list_hold, s->list_hold, 32);
     mem_copy(def_hold, s->def_hold, 32);
-    mem_copy(loop_cond, s->loop_cond, 160);
     mem_copy(listn, s->listn, sizeof s->listn);
     mem_copy(lista, s->lista, sizeof s->lista);
     mem_copy(listb, s->listb, sizeof s->listb);
     mem_copy(defn, s->defn, sizeof s->defn);
-    mem_copy(defb, s->defb, sizeof s->defb);
-    mem_copy(def_acc, s->def_acc, sizeof s->def_acc);
     mem_copy(tasm_buf, s->tasm_buf, sizeof s->tasm_buf);
-    mem_copy(vname, s->vname, sizeof s->vname);
-    mem_copy(vtext, s->vtext, sizeof s->vtext);
-    mem_copy(lines, s->lines, sizeof s->lines);
     mem_copy(last_cmd, s->last_cmd, sizeof s->last_cmd);
+    loop_cond = s->loop_cond;
+    def_acc = s->def_acc;
+    def_acc_cap = s->def_acc_cap;
+    {
+        int di;
+        for (di = 0; di < MAXDEF; di++) defb[di] = s->defb[di];
+    }
     ifs_cwd_load(&s->cwd);
 }
 
@@ -8967,7 +9874,7 @@ static void hd_shell_attach(void) {
     sh_screen_clear();
     sh_view = 0;
     /* Same line the kernel shell prints on clear. */
-    sh_screen_puts("infinit OS 0.0003\n");
+    sh_screen_puts("infinit OS 0.0003 Longview\n");
     if (hd_shell_same) {
         sh_task_stop();
         sh_sep_armed = 0;
@@ -9163,7 +10070,7 @@ static void cmd_homedesk(const char *rest) {
     int ctx_hi = 0, desk_hi = 0, pref_hi = 0, menu_row = 0, menu_col = 0;
     int ren_on = 0, ren_n = 0, ren_mode = 0;
     char ren_buf[40], ren_old[40];
-    char term[MAXC];
+    char *term;
     /* In-desk ted — shell-looking editor with File/Edit/Help tabs. */
     int ted_on = 0, ted_menu = 0, ted_saveas = 0, ted_asn = 0, ted_ui = 0;
     char ted_asbuf[72];
@@ -9181,6 +10088,11 @@ static void cmd_homedesk(const char *rest) {
     int rad_px, wait_ms, nudge;
     int cx0 = HC_CX, cy0 = HC_CY, crow = HC_CROW;
     hd_comp comp;
+    if (!pool_fit(&hd_term, &hd_term_cap, 256)) {
+        eko("memory full");
+        return;
+    }
+    term = hd_term;
     term[0] = 0;
     ted_asbuf[0] = 0;
     /* Default paper is a soft Mac desktop blue-gray. */
@@ -10780,20 +11692,20 @@ static void cmd_homedesk(const char *rest) {
                 term_dirty = 1;
             } else if (key == K_UP) {
                 if (!hd_shell_same && sh_sep_armed)
-                    sh_hist_up(term, MAXC, &term_n, &term_pos);
+                    sh_hist_up(term, hd_term_cap, &term_n, &term_pos);
                 else {
                     sh_hist_quiet = 1;
-                    hist_up(term, MAXC, &term_n);
+                    hist_up(term, hd_term_cap, &term_n);
                     sh_hist_quiet = 0;
                     term_pos = term_n;
                 }
                 term_dirty = 1;
             } else if (key == K_DN) {
                 if (!hd_shell_same && sh_sep_armed)
-                    sh_hist_down(term, MAXC, &term_n, &term_pos);
+                    sh_hist_down(term, hd_term_cap, &term_n, &term_pos);
                 else {
                     sh_hist_quiet = 1;
-                    hist_down(term, MAXC, &term_n);
+                    hist_down(term, hd_term_cap, &term_n);
                     sh_hist_quiet = 0;
                     term_pos = term_n;
                 }
@@ -10818,8 +11730,13 @@ static void cmd_homedesk(const char *rest) {
             } else if (key == 22) {
                 int k;
                 inpos = term_pos;
-                for (k = 0; k < clip_n && clipb[k] && clipb[k] != '\n' && clipb[k] != '\r'; k++)
-                    line_insert(term, MAXC, &term_n, (unsigned char)clipb[k]);
+                for (k = 0; k < clip_n && clipb[k] && clipb[k] != '\n' && clipb[k] != '\r'; k++) {
+                    if (term_n + 1 >= hd_term_cap) {
+                        if (!pool_fit(&hd_term, &hd_term_cap, term_n + 2)) break;
+                        term = hd_term;
+                    }
+                    line_insert(term, hd_term_cap, &term_n, (unsigned char)clipb[k]);
+                }
                 term_pos = inpos;
                 term_dirty = 1;
             } else if (key == 26) {
@@ -10830,9 +11747,20 @@ static void cmd_homedesk(const char *rest) {
                 dirty = 1;
             } else if (key >= 32 && key < 127) {
                 inpos = term_pos;
-                line_insert(term, MAXC, &term_n, key);
-                term_pos = inpos;
-                term_dirty = 1;
+                if (term_n + 1 >= hd_term_cap) {
+                    if (!pool_fit(&hd_term, &hd_term_cap, term_n + 2)) {
+                        term_dirty = 1;
+                    } else {
+                        term = hd_term;
+                        line_insert(term, hd_term_cap, &term_n, key);
+                        term_pos = inpos;
+                        term_dirty = 1;
+                    }
+                } else {
+                    line_insert(term, hd_term_cap, &term_n, key);
+                    term_pos = inpos;
+                    term_dirty = 1;
+                }
             } else if (key == '\r' || key == '\n') {
                 term[term_n] = 0;
                 sh_prompt_now(pr, 96);
@@ -12609,11 +13537,13 @@ static void cmd_homedesk(const char *rest) {
 }
 
 static void cmd_fb(const char *rest) {
-    char line[MAXC], w[32];
+    char w[32];
     const char *s;
+    char *line;
     int x, y, x2, y2, bw, bh;
     u32 col;
-    expand_vars(rest ? rest : "", line, MAXC);
+    line = take_expand(&fb_line, &fb_cap, rest ? rest : "");
+    if (!line) return;
     s = line;
     if (!next_word(&s, w, 32)) {
         eko("fb mode|objects|monolith|px|file|net|eko …");
@@ -13350,6 +14280,18 @@ static void cmd_install(const char *rest) {
         install_look();
         return;
     }
+    if (streq(a, "files") || streq(a, "scan")) {
+        ifs_format_files(1);
+        if (ifs_format_cur()) last_ok = 0;
+        else eko("formatted");
+        return;
+    }
+    if (streq(a, "sector") || streq(a, "sectors")) {
+        ifs_format_files(0);
+        if (ifs_format_cur()) last_ok = 0;
+        else eko("formatted");
+        return;
+    }
     if (streq(a, "drive")) {
         if (!word_at(&s, b, 16) || !isnum(b)) {
             last_ok = 0;
@@ -13406,8 +14348,9 @@ static int looks_host(const char *s) {
     return 0;
 }
 static int run_one(const char *s) {
-    char cmd[32], rest[MAXC];
-    int i = 0, id, n;
+    char cmd_buf[64];
+    const char *cmd, *rest;
+    int i = 0, id, n, nlen;
     const char *gate;
     const char *orig = s;
     skipsp(&s);
@@ -13417,23 +14360,26 @@ static int run_one(const char *s) {
         tasm_run(s);
         return 0;
     }
-    while (*s && *s != ' ' && i < 31) cmd[i++] = *s++;
-    cmd[i] = 0;
-    skipsp(&s);
-    i = 0;
-    while (*s && i < MAXC - 1) rest[i++] = *s++;
-    rest[i] = 0;
+    nlen = 0;
+    while (s[nlen] && s[nlen] != ' ') nlen++;
+    if (nlen < 63) {
+        for (i = 0; i < nlen; i++) cmd_buf[i] = s[i];
+        cmd_buf[nlen] = 0;
+        cmd = cmd_buf;
+    } else {
+        cmd = tpl_strndup_p(tpl_pool, s, nlen);
+        if (!cmd) {
+            last_ok = 0;
+            eko("memory full");
+            return 0;
+        }
+    }
+    rest = s + nlen;
+    while (*rest == ' ') rest++;
     /* Bare command: inject stored default args from `defaults cmd`. */
     if (!rest[0]) {
         const char *da = defaults_args_for(cmd);
-        if (da && da[0]) {
-            i = 0;
-            while (da[i] && i < MAXC - 1) {
-                rest[i] = da[i];
-                i++;
-            }
-            rest[i] = 0;
-        }
+        if (da && da[0]) rest = da;
     }
     last_ok = 1;
     gate = cmd;
@@ -13518,16 +14464,17 @@ static int run_one(const char *s) {
         }
         while (*t) {
             if (*t == '$') {
+                const char *ns;
+                int nl = 0;
                 t++;
-                k = 0;
+                ns = t;
                 while ((*t >= 'A' && *t <= 'Z') || (*t >= 'a' && *t <= 'z') ||
                        (*t >= '0' && *t <= '9') || *t == '_') {
-                    if (k < 31) name[k++] = *t;
                     t++;
+                    nl++;
                 }
-                name[k] = 0;
-                id2 = vfind(name, 0);
-                if (id2 >= 0) prints(vtext[id2]);
+                id2 = vfind_span(ns, nl);
+                if (id2 >= 0 && vtext[id2]) prints(vtext[id2]);
             } else putc(*t++);
         }
         putc('\n');
@@ -13755,32 +14702,68 @@ static int run_one(const char *s) {
         return 0;
     }
     if (streq(cmd, "input")) {
-        char name[32], prompt[64], buf[64];
         const char *t = rest;
-        int k = 0;
-        prompt[0] = 0;
+        char *prompt, *name, *hole_p = 0, *hole_n = 0;
+        char saved_p = 0, saved_n = 0;
+        int i, o;
         if (*t == '"') {
             t++;
-            while (*t && *t != '"' && k < 60) prompt[k++] = *t++;
-            prompt[k] = 0;
-            if (*t == '"') t++;
+            prompt = (char *)t;
+            while (*t && *t != '"') t++;
+            hole_p = (char *)t;
+            saved_p = *hole_p;
+            *hole_p = 0;
+            if (saved_p == '"') t++;
             while (*t == ' ') t++;
-        }
-        k = 0;
-        while (*t && *t != ' ' && k < 31) name[k++] = *t++;
-        name[k] = 0;
+        } else prompt = "? ";
+        name = (char *)t;
+        while (*t && *t != ' ') t++;
+        hole_n = (char *)t;
+        saved_n = *hole_n;
+        *hole_n = 0;
         if (!name[0]) {
+            if (hole_p) *hole_p = saved_p;
+            *hole_n = saved_n;
             last_ok = 0;
             eko("input name");
             return 0;
         }
-        if (!prompt[0]) {
-            prompt[0] = '?';
-            prompt[1] = ' ';
-            prompt[2] = 0;
+        if (pipe_has) {
+            i = 0;
+            o = 0;
+            while (i < pipe_hold_n &&
+                   (pipe_hold[i] == ' ' || pipe_hold[i] == '\n' || pipe_hold[i] == '\r'))
+                i++;
+            while (i < pipe_hold_n && pipe_hold[i] != '\n' && pipe_hold[i] != '\r') {
+                i++;
+                o++;
+            }
+            if (!pool_fit(&in_buf, &in_cap, o + 1)) {
+                if (hole_p) *hole_p = saved_p;
+                *hole_n = saved_n;
+                last_ok = 0;
+                eko("memory full");
+                return 0;
+            }
+            pipe_first_line(in_buf, in_cap);
+            pipe_has = 0;
+        } else {
+            if (!pool_fit(&in_buf, &in_cap, 256)) {
+                if (hole_p) *hole_p = saved_p;
+                *hole_n = saved_n;
+                last_ok = 0;
+                eko("memory full");
+                return 0;
+            }
+            rl_buf = in_buf;
+            rl_cap = in_cap;
+            readline(in_buf, in_cap, 0, prompt);
+            in_buf = rl_buf;
+            in_cap = rl_cap;
         }
-        readline(buf, 63, 0, prompt);
-        set_text(name, buf);
+        set_text(name, in_buf ? in_buf : "");
+        if (hole_p) *hole_p = saved_p;
+        *hole_n = saved_n;
         return 0;
     }
     if (streq(cmd, "def") || streq(cmd, "edit")) {
@@ -13831,10 +14814,18 @@ static int run_one(const char *s) {
                 }
                 def_hold[k] = 0;
                 def_acc_len = 0;
-                def_acc[0] = 0;
+                def_acc_cap = 0;
+                def_acc = 0;
                 /* Keep param text as first part of body for def_set */
                 k = 0;
-                while (t[k] && k < MAXDEFB - 3) {
+                while (t[k]) k++;
+                if (!def_acc_fit(k + 2)) {
+                    last_ok = 0;
+                    eko("memory full");
+                    return 0;
+                }
+                k = 0;
+                while (t[k]) {
                     def_acc[k] = t[k];
                     k++;
                 }
@@ -13861,7 +14852,7 @@ static int run_one(const char *s) {
         if (*t == ':') t++;
         while (*t && *t != ' ' && k < 31) list_hold[k++] = *t++;
         list_hold[k] = 0;
-        if (!good_id(list_hold) || nlines >= MAXL - 1) {
+        if (!good_id(list_hold)) {
             last_ok = 0;
             eko("list name");
             return 0;
@@ -14113,9 +15104,10 @@ static int run_one(const char *s) {
     }
     if (streq(cmd, "go")) {
         /* Expand $vars so TPL AI can run OS lines from a variable when authorized. */
-        char line[MAXC];
+        char *line;
         if (!rest[0]) return 0;
-        expand_vars(rest, line, MAXC);
+        line = take_expand(&go_line, &go_cap, rest);
+        if (!line) return 0;
         if (line[0]) run_line(line);
         return 0;
     }
@@ -14266,40 +15258,70 @@ static int run_one(const char *s) {
         return 0;
     }
     if (streq(cmd, "set")) {
-        char nm[32];
+        char nm_small[64];
+        char *nm_long = 0;
         const char *eq = rest;
-        int k = 0;
+        const char *nm;
+        int k = 0, nlen = 0;
+        const char *p = rest;
         while (*eq && *eq != '=') eq++;
         if (*eq != '=') return 0;
-        i = 0;
-        while (rest[i] && rest + i < eq && k < 31) {
-            if (rest[i] != ' ') nm[k++] = rest[i];
-            i++;
+        while (p < eq) {
+            if (*p != ' ') nlen++;
+            p++;
         }
-        nm[k] = 0;
+        if (nlen < 63) {
+            p = rest;
+            while (p < eq) {
+                if (*p != ' ') nm_small[k++] = *p;
+                p++;
+            }
+            nm_small[k] = 0;
+            nm = nm_small;
+        } else {
+            nm_long = tpl_alloc_p(tpl_pool, (u32)nlen + 1);
+            if (!nm_long) {
+                last_ok = 0;
+                eko("memory full");
+                return 0;
+            }
+            p = rest;
+            while (p < eq) {
+                if (*p != ' ') nm_long[k++] = *p;
+                p++;
+            }
+            nm_long[k] = 0;
+            nm = nm_long;
+        }
         eq++;
         while (*eq == ' ') eq++;
-        id = vfind(nm, 1);
-        if (id < 0) return 0;
-        k = 0;
-        while (eq[k] && k < 63) {
-            vtext[id][k] = eq[k];
-            k++;
-        }
-        vtext[id][k] = 0;
+        set_text(nm, eq);
         return 0;
     }
     if (streq(cmd, "inc") || streq(cmd, "dec")) {
-        char nm[32];
-        int amt = 1, k = 0;
-        i = 0;
-        while (rest[i] && rest[i] != ' ' && k < 31) nm[k++] = rest[i++];
-        nm[k] = 0;
+        const char *nm = rest;
+        int amt = 1, nlen = 0;
+        while (nm[nlen] && nm[nlen] != ' ') nlen++;
+        i = nlen;
         while (rest[i] == ' ') i++;
         if (rest[i]) amt = eval_val(rest + i);
         if (cmd[0] == 'd') amt = -amt;
-        id = vfind(nm, 1);
-        if (id < 0) return 0;
+        if (nlen < 63) {
+            char nm_small[64];
+            int k;
+            for (k = 0; k < nlen; k++) nm_small[k] = rest[k];
+            nm_small[nlen] = 0;
+            id = vfind(nm_small, 1);
+        } else {
+            char *nm_long = tpl_strndup_p(tpl_pool, rest, nlen);
+            if (!nm_long) {
+                last_ok = 0;
+                eko("memory full");
+                return 0;
+            }
+            id = vfind(nm_long, 1);
+        }
+        if (id < 0 || !vtext[id] || !vfit(id, 16)) return 0;
         n = atoi_s(vtext[id]) + amt;
         itoa_s(n, vtext[id]);
         return 0;
@@ -14312,35 +15334,63 @@ static int run_one(const char *s) {
         return 0;
     }
     if (streq(cmd, "if") || streq(cmd, "when") || streq(cmd, "unless")) {
-        char cond[MAXC], body[MAXC], els[MAXC], tmp[MAXC];
-        int inv = streq(cmd, "unless"), k;
-        els[0] = 0;
-        if (!cut_kw(rest, "then", cond, body) && !cut_kw(rest, "do", cond, body)) {
+        const char *cond_l, *body, *els, *el_l;
+        int cond_n, el_n;
+        int inv = streq(cmd, "unless");
+        char *hole = 0, *hole2 = 0;
+        char save = 0, save2 = 0;
+        els = 0;
+        if (!cut_span(rest, "then", &cond_l, &cond_n, &body) &&
+            !cut_span(rest, "do", &cond_l, &cond_n, &body)) {
             n = cond_true(rest);
             if (inv) n = !n;
             if_open = 1;
             if_yes = n;
             return 0;
         }
-        k = 0;
-        if (cut_kw(body, "else", tmp, els)) {
-            while (tmp[k]) {
-                body[k] = tmp[k];
-                k++;
-            }
-            body[k] = 0;
+        /* Zero the gap before then/do so the condition is a C string, then restore. */
+        if (cond_n >= 0 && rest[cond_n]) {
+            hole = (char *)rest + cond_n;
+            save = *hole;
+            *hole = 0;
         }
-        n = cond_true(cond);
+        if (cut_span(body, "else", &el_l, &el_n, &els)) {
+            hole2 = (char *)body + el_n;
+            if (hole2 && *hole2) {
+                save2 = *hole2;
+                *hole2 = 0;
+            } else hole2 = 0;
+            body = el_l;
+        }
+        n = cond_true(rest);
         if (inv) n = !n;
-        if (n && body[0]) return run_chain(body);
-        if (!n && els[0]) return run_chain(els);
+        if (hole) *hole = save;
+        if (n && body && body[0]) {
+            int r = run_chain(body);
+            if (hole2) *hole2 = save2;
+            return r;
+        }
+        if (!n && els && els[0]) {
+            int r = run_chain(els);
+            if (hole2) *hole2 = save2;
+            return r;
+        }
+        if (hole2) *hole2 = save2;
         return 0;
     }
     if (streq(cmd, "until") || streq(cmd, "while")) {
-        char cond[MAXC], body[MAXC];
+        const char *cond_l, *body;
+        int cond_n;
         int isw = streq(cmd, "while");
-        int k = 0;
-        if (cut_kw(rest, "then", cond, body) || cut_kw(rest, "do", cond, body)) {
+        char *hole = 0;
+        char save = 0;
+        if (cut_span(rest, "then", &cond_l, &cond_n, &body) ||
+            cut_span(rest, "do", &cond_l, &cond_n, &body)) {
+            if (rest[cond_n]) {
+                hole = (char *)rest + cond_n;
+                save = *hole;
+                *hole = 0;
+            }
             for (;;) {
                 int ok, c;
                 c = getc_nb();
@@ -14353,16 +15403,22 @@ static int run_one(const char *s) {
                 } else if (c == 3) job_detach_req = 1;
                 else if (c > 0) key_push = c;
                 if (job_cancel_req) {
-                    if (job_in_task()) return -3;
+                    if (job_in_task()) {
+                        if (hole) *hole = save;
+                        return -3;
+                    }
                     job_on_cancel();
                     break;
                 }
                 if (job_detach_req) {
-                    if (job_in_task()) return -4;
+                    if (job_in_task()) {
+                        if (hole) *hole = save;
+                        return -4;
+                    }
                     job_detach_req = 0;
                     break;
                 }
-                ok = cond_true(cond);
+                ok = cond_true(rest);
                 if (isw) {
                     if (!ok) break;
                 } else if (ok) break;
@@ -14376,15 +15432,20 @@ static int run_one(const char *s) {
                     continue;
                 }
                 if (halted) break;
-                if (sched_hit()) return -2;
+                if (sched_hit()) {
+                    if (hole) *hole = save;
+                    return -2;
+                }
             }
+            if (hole) *hole = save;
             return 0;
         }
-        while (rest[k] && k < 159) {
-            loop_cond[k] = rest[k];
-            k++;
+        loop_cond = tpl_strdup_p(tpl_pool, rest);
+        if (!loop_cond) {
+            last_ok = 0;
+            eko("memory full");
+            return 0;
         }
-        loop_cond[k] = 0;
         loop_while = isw;
         loop_from = nlines;
         loop_depth = 1;
@@ -14532,9 +15593,10 @@ static int run_one(const char *s) {
         return 0;
     }
     if (streq(cmd, "open")) {
-        char path[MAXC];
+        char *path;
         int h;
-        expand_vars(rest ? rest : "", path, MAXC);
+        path = take_expand(&open_line, &open_cap, rest ? rest : "");
+        if (!path) return 0;
         if (need_see(path)) return 0;
         h = house_take(path);
         if (h > 0) return 0;
@@ -14560,7 +15622,7 @@ static int run_one(const char *s) {
         return 0;
     }
     if (streq(cmd, "put") || streq(cmd, "write")) {
-        char nm[48], body[MAXC];
+        char nm[48];
         const char *t = rest;
         int k = 0, r;
         while (*t && *t != ' ' && k < 47) nm[k++] = *t++;
@@ -14578,15 +15640,20 @@ static int run_one(const char *s) {
             return 0;
         }
         if (*t == '"') {
-            char tmp[MAXC];
-            int nq = 0;
-            t++;
-            while (*t && *t != '"' && nq < MAXC - 1) tmp[nq++] = *t++;
-            tmp[nq] = 0;
-            expand_vars(tmp, body, MAXC);
+            char *a = (char *)(t + 1);
+            char *end = a;
+            char sv;
+            char *body;
+            while (*end && *end != '"') end++;
+            sv = *end;
+            *end = 0;
+            body = take_expand(&put_line, &put_cap, a);
+            *end = sv;
+            if (!body) return 0;
             r = ifs_put(nm, body);
         } else {
-            expand_vars(t, body, MAXC);
+            char *body = take_expand(&put_line, &put_cap, t);
+            if (!body) return 0;
             r = ifs_put(nm, body);
         }
         if (!r) eko("ok");
@@ -14994,6 +16061,7 @@ static void splash(void) {
     putc('\n');
     prints("          infinit OS\n");
     prints("             0.0003\n");
+    prints("            Longview\n");
     /* Title hold. Pause only — getc_nb here used to hang QEMU before USB/mail. */
     boot_pause_ms(400);
 }
@@ -16099,7 +17167,7 @@ static void saver_ascii_bounce(void) {
     }
 }
 static void saver_ascii_banner(void) {
-    const char *msg = "  ***  infinit OS 0.0003  —  press any key  ***  ";
+    const char *msg = "  ***  infinit OS 0.0003 Longview  —  press any key  ***  ";
     int len = 0, off = 0, i, x;
     while (msg[len]) len++;
     for (;;) {
@@ -17589,6 +18657,7 @@ static void login_tell(void) {
     prints("\n");
     prints("          infinit OS\n");
     prints("             0.0003\n");
+    prints("            Longview\n");
     prints("\n");
     login_list_users();
 }
@@ -17828,6 +18897,31 @@ static void cmd_user(const char *rest) {
     last_ok = 0;
     eko("user add|del|list|hide|show|admin|unadmin|who");
 }
+static void boot_menu(void) {
+    int i, c = 0;
+    eko("boot menu");
+    eko("1 boot");
+    eko("2 install  scan files");
+    eko("3 install  first sector");
+    for (i = 0; i < 4 && !c; i++) {
+        int k = os_wait(1000);
+        if (k) c = k;
+    }
+    if (c == '2' || c == 'f' || c == 'F') {
+        ifs_format_files(1);
+        if (ifs_format_cur()) eko("format kept");
+        else eko("formatted");
+        return;
+    }
+    if (c == '3' || c == 's' || c == 'S') {
+        ifs_format_files(0);
+        if (ifs_format_cur()) eko("format kept");
+        else eko("formatted");
+        return;
+    }
+    ifs_format_files(0);
+    eko("boot");
+}
 static int login(void) {
     char u[64], p[64];
     int tries;
@@ -17869,7 +18963,9 @@ struct os_task {
     unsigned release;
     char name[40];
     char path[80];
-    char (*src)[MAXC];
+    char **src;
+    int src_cap;
+    struct tpl_pool pool;
 };
 static struct os_task os_tasks[NTASK];
 static int sched_cur = -1;
@@ -17878,8 +18974,12 @@ static int rr_at = -1;
 
 static void task_bind(void) {
     int i;
-    for (i = 0; i < NTASK; i++)
-        os_tasks[i].src = (char (*)[MAXC])(0x800000UL + (u64)i * MAXL * MAXC);
+    for (i = 0; i < NTASK; i++) {
+        tpl_pool_init(&os_tasks[i].pool, TPL_TASK_BASE + (u64)i * TPL_TASK_BYTES, TPL_TASK_BYTES);
+        os_tasks[i].src = 0;
+        os_tasks[i].src_cap = 0;
+        os_tasks[i].n = 0;
+    }
 }
 static void task_clear(void) {
     int i;
@@ -17919,8 +19019,9 @@ static void task_base(const char *path, char *name) {
     name[k] = 0;
 }
 static int task_line(struct os_task *t) {
-    char (*saved)[MAXC] = lines;
-    int sn = nlines, r = 0;
+    char **saved = lines;
+    int sn = nlines, scap = lines_cap, r = 0;
+    struct tpl_pool *spool = line_pool;
     if (t->state != 1) return 0;
     if (t->pc >= t->n) {
         t->state = 3;
@@ -17928,18 +19029,20 @@ static int task_line(struct os_task *t) {
     }
     lines = t->src;
     nlines = t->n;
+    lines_cap = t->src_cap;
+    line_pool = &t->pool;
     if (lines[t->pc][0] == ':') t->pc++;
     else if (word_is(lines[t->pc], "list")) {
         int e = find_end(t->pc);
         t->pc = (e < t->n) ? e + 1 : t->n;
     } else if (word_is(lines[t->pc], "until") || word_is(lines[t->pc], "while")) {
         const char *p = lines[t->pc];
-        char cond[MAXC], one[MAXC];
-        int block = 1;
+        const char *cl, *cr;
+        int ln, block = 1;
         skipsp(&p);
         while (*p && *p != ' ') p++;
         skipsp(&p);
-        if (cut_kw(p, "then", cond, one) || cut_kw(p, "do", cond, one)) block = 0;
+        if (cut_span(p, "then", &cl, &ln, &cr) || cut_span(p, "do", &cl, &ln, &cr)) block = 0;
         if (!block) {
             r = run_line(lines[t->pc]);
             if (r == -3) {
@@ -17979,8 +19082,13 @@ static int task_line(struct os_task *t) {
         } else if (r > 0 && r < t->n) t->pc = r;
         else t->pc++;
     }
+    t->src = lines;
+    t->n = nlines;
+    t->src_cap = lines_cap;
     lines = saved;
     nlines = sn;
+    lines_cap = scap;
+    line_pool = spool;
     brk = 0;
     cont = 0;
     if (t->state == 1 && t->pc >= t->n) t->state = 3;
@@ -18228,10 +19336,13 @@ static void task_slice_all(void) {
         if (os_tasks[i].used && os_tasks[i].state == 1) task_slice(i, TSLICE);
 }
 static int task_spawn(const char *path, const char *arg, int back) {
-    u8 *buf = (u8 *)0x500000UL;
-    u32 got = 0;
-    int id, rr, at = 0, col = 0, i;
+    u32 got = 0, sz = 0;
+    int id, st, i;
     char spec[160];
+    char *text;
+    char **saved_lines;
+    int saved_n, saved_cap;
+    struct tpl_pool *saved_lp;
     if (!path || !path[0]) {
         eko("task file.tpl");
         return -1;
@@ -18242,57 +19353,55 @@ static int task_spawn(const char *path, const char *arg, int back) {
         i++;
     }
     spec[i] = 0;
-    rr = ifs_read(spec, buf, 32768, &got);
-    if (rr == -2) {
+    st = ifs_stat(spec, &sz);
+    if (st == -2) {
         eko("is a directory");
         return -1;
     }
-    if (rr == -3) {
-        eko("File is large");
-        return -1;
-    }
-    if (rr) {
+    if (st && script_find(spec, spec, 160)) {
         eko("no file");
         return -1;
-    }
-    for (i = 0; i < (int)got; i++) {
-        if (!buf[i]) {
-            eko("Not a text file");
-            return -1;
-        }
     }
     id = task_slot();
     if (id < 0) {
         eko("tasks full");
         return -1;
     }
-    if (!os_tasks[id].src) task_bind();
+    if (!os_tasks[id].pool.base) task_bind();
+    os_tasks[id].pool.at = 0;
+    os_tasks[id].src = 0;
+    os_tasks[id].src_cap = 0;
     os_tasks[id].n = 0;
     os_tasks[id].pc = 0;
-    col = 0;
-    while (at < (int)got && os_tasks[id].n < MAXL) {
-        char ch = (char)buf[at++];
-        int row = os_tasks[id].n;
-        if (ch == '\r') continue;
-        if (ch == '\n') {
-            while (col > 0 && os_tasks[id].src[row][col - 1] == ' ') col--;
-            os_tasks[id].src[row][col] = 0;
-            os_tasks[id].n++;
-            col = 0;
-            continue;
-        }
-        if (col < MAXC - 1) os_tasks[id].src[row][col++] = ch;
-    }
-    if (col && os_tasks[id].n < MAXL) {
-        int row = os_tasks[id].n;
-        while (col > 0 && os_tasks[id].src[row][col - 1] == ' ') col--;
-        os_tasks[id].src[row][col] = 0;
-        os_tasks[id].n++;
-    }
-    if (at < (int)got) {
-        eko("File is large");
+    text = script_load(spec, &got, &os_tasks[id].pool);
+    if (!text) {
+        eko(got == 0xffffffffu ? "memory full" : "Not a text file");
         return -1;
     }
+    saved_lines = lines;
+    saved_n = nlines;
+    saved_cap = lines_cap;
+    saved_lp = line_pool;
+    lines = 0;
+    nlines = 0;
+    lines_cap = 0;
+    line_pool = &os_tasks[id].pool;
+    if (!adopt_text(text, got)) {
+        lines = saved_lines;
+        nlines = saved_n;
+        lines_cap = saved_cap;
+        line_pool = saved_lp;
+        last_ok = 0;
+        eko("memory full");
+        return -1;
+    }
+    os_tasks[id].src = lines;
+    os_tasks[id].n = nlines;
+    os_tasks[id].src_cap = lines_cap;
+    lines = saved_lines;
+    nlines = saved_n;
+    lines_cap = saved_cap;
+    line_pool = saved_lp;
     task_base(spec, os_tasks[id].name);
     {
         int k = 0;
@@ -18344,15 +19453,21 @@ static void sh_task_stop(void) {
 }
 static void sh_task_start(void) {
     int id, k;
-    char (*src)[MAXC];
+    char **src;
+    int cap;
+    struct tpl_pool pool;
     const char *nm = "shell";
     const char *pt = "homedesk-shell";
     sh_task_stop();
     id = task_slot();
     if (id < 0) return;
     src = os_tasks[id].src;
+    cap = os_tasks[id].src_cap;
+    pool = os_tasks[id].pool;
     mem_set(&os_tasks[id], 0, sizeof os_tasks[id]);
     os_tasks[id].src = src;
+    os_tasks[id].src_cap = cap;
+    os_tasks[id].pool = pool;
     os_tasks[id].used = 1;
     os_tasks[id].state = 5;
     k = 0;
@@ -18742,6 +19857,7 @@ static void loop_play(void) {
             job_detach_req = 0;
             break;
         }
+        if (!loop_cond) break;
         ok = cond_true(loop_cond);
         if (loop_while) {
             if (!ok) break;
@@ -18759,14 +19875,7 @@ static void loop_play(void) {
     loop_depth = 0;
 }
 static void shell_take(const char *src) {
-    char line[MAXC];
-    int i = 0;
-    if (!src) return;
-    while (src[i] && i < MAXC - 1) {
-        line[i] = src[i];
-        i++;
-    }
-    line[i] = 0;
+    const char *line = src ? src : "";
     if (!line[0]) return;
     if (def_rec) {
         int k = 0;
@@ -18779,9 +19888,10 @@ static void shell_take(const char *src) {
         if (word_is(line, "end")) {
             def_depth--;
             if (def_depth <= 0) {
-                def_acc[def_acc_len] = 0;
+                if (!def_acc) def_acc = tpl_strdup_p(tpl_pool, "");
+                if (def_acc) def_acc[def_acc_len] = 0;
                 def_rec = 0;
-                def_set(def_hold, def_acc);
+                def_set(def_hold, def_acc ? def_acc : "");
                 def_acc_len = 0;
                 return;
             }
@@ -18791,8 +19901,15 @@ static void shell_take(const char *src) {
                    word_is(line, "function") || word_is(line, "loop") ||
                    word_is(line, "def"))
             def_depth++;
-        while (line[k] && def_acc_len < MAXDEFB - 2) def_acc[def_acc_len++] = line[k++];
-        if (def_acc_len < MAXDEFB - 1) def_acc[def_acc_len++] = '\n';
+        while (line[k]) k++;
+        if (!def_acc_fit(def_acc_len + k + 2)) {
+            last_ok = 0;
+            eko("memory full");
+            return;
+        }
+        k = 0;
+        while (line[k]) def_acc[def_acc_len++] = line[k++];
+        def_acc[def_acc_len++] = '\n';
         def_acc[def_acc_len] = 0;
         return;
     }
@@ -18814,13 +19931,10 @@ static void shell_take(const char *src) {
                    word_is(line, "list") || word_is(line, "tasm") ||
                    word_is(line, "direct"))
             list_depth++;
-        if (nlines >= MAXL) return;
-        while (line[k] && k < MAXC - 1) {
-            lines[nlines][k] = line[k];
-            k++;
+        if (!line_push_copy(line)) {
+            last_ok = 0;
+            eko("memory full");
         }
-        lines[nlines][k] = 0;
-        nlines++;
         return;
     }
     if (loop_rec) {
@@ -18841,13 +19955,10 @@ static void shell_take(const char *src) {
                    word_is(line, "list") || word_is(line, "tasm") ||
                    word_is(line, "direct"))
             loop_depth++;
-        if (nlines >= MAXL) return;
-        while (line[k] && k < MAXC - 1) {
-            lines[nlines][k] = line[k];
-            k++;
+        if (!line_push_copy(line)) {
+            last_ok = 0;
+            eko("memory full");
         }
-        lines[nlines][k] = 0;
-        nlines++;
         return;
     }
     if (tasm_rec || direct_rec) {
@@ -18949,7 +20060,8 @@ static void shell_prompt(char *o, int cap) {
     o[n] = 0;
 }
 static void tty(void) {
-    char line[MAXC];
+    static char *line;
+    static int line_max;
     char pbuf[96];
     const char *pr;
     color = 0x0f;
@@ -18984,7 +20096,26 @@ static void tty(void) {
             pr = pbuf;
         }
         sched_pump = 1;
-        if (readline(line, MAXC - 1, 0, pr) < 0) continue;
+        if (!line) {
+            line = tpl_alloc_p(tpl_pool, 256);
+            if (!line) {
+                sched_pump = 0;
+                eko("memory full");
+                return;
+            }
+            line_max = 256;
+            line[0] = 0;
+        }
+        rl_buf = line;
+        rl_cap = line_max;
+        if (readline(line, line_max, 0, pr) < 0) {
+            line = rl_buf;
+            line_max = rl_cap;
+            sched_pump = 0;
+            continue;
+        }
+        line = rl_buf;
+        line_max = rl_cap;
         sched_pump = 0;
         if (prompt_last && line[0]) {
             log_text(pr);
@@ -19006,9 +20137,7 @@ void kmain(u64 drive) {
     blink_on = 0;
     desk_on = 0;
     view_ok = 0;
-    lines = (void *)0x200000;
-    vname = (void *)(0x200000 + MAXL * MAXC);
-    vtext = (void *)(0x200000 + MAXL * MAXC + MAXV * 32);
+    tpl_init();
     log_init();
     view_ok = 1;
     hist_init();
@@ -19020,6 +20149,7 @@ void kmain(u64 drive) {
     view_ok = 1;
     desk_on = 0; /* login / shell status = "live"; homedesk turns desk on */
     view_draw();
+    boot_menu();
     if (!login()) {
         for (;;) __asm__ volatile ("hlt");
     }

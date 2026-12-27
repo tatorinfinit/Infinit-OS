@@ -61,6 +61,7 @@ struct vol {
 
 static struct vol vol[VMAX];
 static int nvol, cur, ready, depth, mark;
+static int format_files; /* 0 = first sector only, 1 = also scan every file */
 static struct dent *dents = (struct dent *)0x340000UL;
 static u8 *block = (u8 *)0x350000UL;
 static u8 *super = (u8 *)0x360000UL;
@@ -732,6 +733,85 @@ int ifs_use(int index) {
 
 static int classify(int i);
 static const char *kind_name(int k);
+static int bytes_has(const u8 *p, int n, const char *s) {
+    int m = 0, i, k;
+    if (!p || !s) return 0;
+    while (s[m]) m++;
+    if (m < 1 || n < m) return 0;
+    for (i = 0; i + m <= n; i++) {
+        for (k = 0; k < m; k++)
+            if (p[i + k] != (u8)s[k]) break;
+        if (k == m) return 1;
+    }
+    return 0;
+}
+/* Foreign file signatures. 4 windows, 5 linux, 6 bsd, 7 other, 0 none. */
+static int sig_in(const u8 *p, int n) {
+    if (bytes_has(p, n, "NTFS") || bytes_has(p, n, "BOOTMGR") || bytes_has(p, n, "MSDOS") ||
+        bytes_has(p, n, "FAT32") || bytes_has(p, n, "EXFAT"))
+        return 4;
+    if (bytes_has(p, n, "FreeBSD") || bytes_has(p, n, "OpenBSD") || bytes_has(p, n, "NetBSD"))
+        return 6;
+    if (bytes_has(p, n, "Linux") || bytes_has(p, n, "EXT4") || bytes_has(p, n, "EXT3") ||
+        bytes_has(p, n, "EXT2"))
+        return 5;
+    if (bytes_has(p, n, "EFI PART")) return 7;
+    return 0;
+}
+static void scan_tree(int *foreign, int *left, int depth_left) {
+    int i, c;
+    if (!foreign || !left || *foreign >= 4 || *left <= 0 || depth_left < 0) return;
+    c = cap_of();
+    for (i = 0; i < c; i++) {
+        u32 lo, hi, sz;
+        int fl, od;
+        if (*foreign >= 4 || *left <= 0) return;
+        if (!dents[i].name[0]) continue;
+        fl = dents[i].flags;
+        lo = dents[i].lba_lo;
+        hi = dents[i].lba_hi;
+        sz = dents[i].size;
+        if (fl == 2) {
+            if (depth_left > 0 && depth + 1 < DMAX && enter_at(i) == 0) {
+                od = depth;
+                scan_tree(foreign, left, depth_left - 1);
+                depth = od;
+                load_dir();
+            }
+            continue;
+        }
+        if (fl != 1) continue;
+        (*left)--;
+        {
+            u32 nsec = 1;
+            int n, knd;
+            if (sz > 512) nsec = 2;
+            if (sz > 1024) nsec = 4;
+            if (sata_read(vol[cur].port, lo, hi, nsec, block)) continue;
+            n = (int)sz;
+            if (n < 1 || n > (int)nsec * 512) n = (int)nsec * 512;
+            knd = sig_in(block, n);
+            if (knd >= 4) *foreign = knd;
+        }
+    }
+}
+/* 0 clean, >=4 foreign signature in a file, 7 if the walk stopped early. */
+static int files_foreign(int v) {
+    int foreign = 0, left = 64, saved;
+    if (v < 0 || v >= nvol || !vol[v].mounted) return 0;
+    saved = cur;
+    snap();
+    if (select_vol(v)) {
+        restore();
+        return 0;
+    }
+    scan_tree(&foreign, &left, 6);
+    restore();
+    if (saved >= 0 && saved < nvol && vol[saved].mounted) select_vol(saved);
+    if (left <= 0 && foreign < 4) return 7;
+    return foreign;
+}
+void ifs_format_files(int on) { format_files = on ? 1 : 0; }
 int ifs_format_cur(void) {
     int v = cur;
     int k;
@@ -742,6 +822,15 @@ int ifs_format_cur(void) {
         eko(kind_name(k));
         return -1;
     }
+    if (format_files) {
+        int f = files_foreign(v);
+        if (f >= 4) {
+            prints("signature ");
+            eko(kind_name(f));
+            return -1;
+        }
+        eko("format files");
+    } else eko("format sector");
     if (format_vol(v)) return -1;
     if (select_vol(v)) return -1;
     seed();
